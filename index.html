@@ -74,6 +74,10 @@
           <span class="status-dot"></span>
           <span class="status-text">Online</span>
         </span>
+        <button id="logsBtn" class="chip-btn chip-neutral" type="button" title="View diagnostics, timings, IP & error logs">
+          <span>Logs</span>
+          <span id="logsErrCount" class="logs-err-pill" style="display: none;">0</span>
+        </button>
         <button id="installAppBtn" class="chip-btn" style="display: none;" title="Install as an offline desktop app">
           <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
             <path
@@ -289,6 +293,28 @@
       </article>
     </div>
   </section>
+
+  <div id="logsModal" class="logs-modal" style="display: none;" role="dialog" aria-modal="true" aria-label="Diagnostics and Logs">
+    <div class="logs-sheet surface">
+      <div class="logs-head">
+        <div>
+          <h3>Diagnostics &amp; Timing Logs</h3>
+          <p class="caption" id="logsMetaLine">Session active · Local buffer ready</p>
+        </div>
+        <div class="logs-actions">
+          <button id="copyLogsBtn" class="btn-secondary btn-compact" type="button">Copy JSON</button>
+          <button id="downloadLogsBtn" class="btn-secondary btn-compact" type="button">Download</button>
+          <button id="clearLogsBtn" class="btn-ghost danger-text btn-compact" type="button">Clear</button>
+          <button id="closeLogsBtn" class="row-icon-btn" type="button" aria-label="Close logs">
+            <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="m6 6 8 8M14 6l-8 8" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div id="logsList" class="logs-list"></div>
+    </div>
+  </div>
 
   <div id="dropOverlay" class="drop-overlay" aria-hidden="true">
     <div class="drop-overlay-card">

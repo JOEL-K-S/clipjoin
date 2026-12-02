@@ -3,9 +3,22 @@ import { detectGpuCapabilities } from './gpu';
 import { mixVideos, normalizeClipToReference } from './mixer';
 import { analyzeCompatibility, probeVideoFile } from './probe';
 import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
+import {
+  clearLogs,
+  exportLogsJson,
+  getErrorCount,
+  getLogs,
+  getNetworkInfo,
+  getSessionId,
+  initGlobalErrorHandlers,
+  logError,
+  logEvent,
+  subscribeLogs,
+} from './telemetry';
 import type {
   ClipMetadata,
   CompatibilityReport,
+  GpuCapabilities,
   MixMode,
   MixProgress,
   OutputContainer,
@@ -27,6 +40,7 @@ interface PendingInputFile {
 
 let clips: ClipMetadata[] = [];
 let compat: CompatibilityReport | null = null;
+let gpuCaps: GpuCapabilities | null = null;
 let pendingInsertMode: 'intro' | 'append' | 'outro' = 'append';
 let dragStartIndex: number | null = null;
 let activeAbort: AbortController | null = null;
@@ -93,6 +107,15 @@ const downloadFallbackBtn = $<HTMLAnchorElement>('downloadFallbackBtn');
 const gpuBadge = $<HTMLSpanElement>('gpuBadge');
 const streamBadge = $<HTMLSpanElement>('streamBadge');
 const netBadge = $<HTMLSpanElement>('netBadge');
+const logsBtn = $<HTMLButtonElement>('logsBtn');
+const logsErrCount = $<HTMLSpanElement>('logsErrCount');
+const logsModal = $<HTMLDivElement>('logsModal');
+const logsMetaLine = $<HTMLParagraphElement>('logsMetaLine');
+const logsList = $<HTMLDivElement>('logsList');
+const copyLogsBtn = $<HTMLButtonElement>('copyLogsBtn');
+const downloadLogsBtn = $<HTMLButtonElement>('downloadLogsBtn');
+const clearLogsBtn = $<HTMLButtonElement>('clearLogsBtn');
+const closeLogsBtn = $<HTMLButtonElement>('closeLogsBtn');
 const installAppBtn = $<HTMLButtonElement>('installAppBtn');
 const themeToggleBtn = $<HTMLButtonElement>('themeToggleBtn');
 const dropOverlay = $<HTMLDivElement>('dropOverlay');
@@ -184,6 +207,123 @@ function setStatusChip(el: HTMLElement, text: string, tone: 'ok' | 'warn'): void
   if (textNode) textNode.textContent = text;
 }
 
+function renderLogsUI(): void {
+  const errCount = getErrorCount();
+  logsErrCount.textContent = String(errCount);
+  logsErrCount.style.display = errCount > 0 ? 'inline-flex' : 'none';
+
+  if (logsModal.style.display === 'none') return;
+
+  const net = getNetworkInfo();
+  const netLabel = net
+    ? `IP: ${net.ip}${net.city || net.country ? ` (${[net.city, net.country].filter(Boolean).join(', ')})` : ''}`
+    : navigator.onLine
+      ? 'Syncing IP with /api/log…'
+      : 'Offline (local logs only)';
+  logsMetaLine.textContent = `Session ${getSessionId()} · ${netLabel} · ${getLogs().length} events`;
+
+  const entries = getLogs();
+  logsList.innerHTML = '';
+
+  if (entries.length === 0) {
+    logsList.innerHTML = '<div class="empty-sub">No diagnostics recorded yet.</div>';
+    return;
+  }
+
+  entries.forEach((entry) => {
+    const card = document.createElement('div');
+    card.className = `log-item ${entry.level === 'error' ? 'is-error' : ''}`;
+
+    const top = document.createElement('div');
+    top.className = 'log-item-top';
+
+    const lvl = document.createElement('span');
+    lvl.className = `log-lvl ${entry.level}`;
+    lvl.textContent = entry.level;
+
+    const evt = document.createElement('span');
+    evt.className = 'log-evt';
+    evt.textContent = entry.event;
+
+    const sync = document.createElement('span');
+    sync.className = 'log-sync';
+    sync.textContent = entry.syncedToServer ? 'Synced' : 'Local';
+
+    const tm = document.createElement('span');
+    tm.className = 'log-time';
+    tm.textContent = new Date(entry.clientTime).toLocaleTimeString();
+
+    top.append(lvl, evt, sync, tm);
+    card.appendChild(top);
+
+    const detailLines: string[] = [];
+    if (entry.timings) {
+      detailLines.push(`timings: ${JSON.stringify(entry.timings)}`);
+    }
+    if (entry.context) {
+      detailLines.push(`context: ${JSON.stringify(entry.context)}`);
+    }
+    if (entry.error) {
+      detailLines.push(
+        `error: ${entry.error.name}: ${entry.error.message}` +
+          (entry.error.source ? ` [${entry.error.source}]` : '') +
+          (entry.error.stack ? `\n${entry.error.stack}` : ''),
+      );
+    }
+
+    if (detailLines.length > 0) {
+      const pre = document.createElement('pre');
+      pre.className = 'log-details';
+      pre.textContent = detailLines.join('\n');
+      card.appendChild(pre);
+    }
+
+    logsList.appendChild(card);
+  });
+}
+
+logsBtn.addEventListener('click', () => {
+  logsModal.style.display = 'flex';
+  renderLogsUI();
+});
+
+closeLogsBtn.addEventListener('click', () => {
+  logsModal.style.display = 'none';
+});
+
+logsModal.addEventListener('click', (e) => {
+  if (e.target === logsModal) logsModal.style.display = 'none';
+});
+
+clearLogsBtn.addEventListener('click', () => {
+  clearLogs();
+  renderLogsUI();
+});
+
+copyLogsBtn.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(exportLogsJson());
+    copyLogsBtn.textContent = 'Copied';
+    setTimeout(() => {
+      copyLogsBtn.textContent = 'Copy JSON';
+    }, 1500);
+  } catch {
+    alert('Clipboard access denied. Use Download instead.');
+  }
+});
+
+downloadLogsBtn.addEventListener('click', () => {
+  const blob = new Blob([exportLogsJson()], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `clipjoin-logs-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+subscribeLogs(renderLogsUI);
+
 function updateEnvironmentBadges(): void {
   const hasDiskStream = typeof window.showSaveFilePicker === 'function';
   if (hasDiskStream) {
@@ -205,8 +345,12 @@ function updateEnvironmentBadges(): void {
   window.addEventListener('online', updateNet);
   window.addEventListener('offline', updateNet);
 
+  const gpuStart = performance.now();
   void detectGpuCapabilities().then((gpu) => {
+    gpuCaps = gpu;
+    const gpuProbeMs = Math.round(performance.now() - gpuStart);
     const codecs = gpu.supportedHardwareCodecs.map((c) => c.toUpperCase()).join('/');
+
     if (gpu.isHardwareLikely) {
       const label = gpu.adapterName ? `HW: ${gpu.adapterName}` : `HW ${codecs}`;
       setStatusChip(gpuBadge, label.length > 26 ? `${label.slice(0, 25)}…` : label, 'ok');
@@ -220,6 +364,21 @@ function updateEnvironmentBadges(): void {
       gpuBadge.title =
         `GPU: ${gpu.adapterName ?? 'Unknown'} — WebCodecs hardware encode not reported; re-encode may run on CPU.`;
     }
+
+    void logEvent({
+      event: 'session_start',
+      timings: { gpuProbeMs },
+      context: {
+        gpuAdapter: gpu.adapterName,
+        gpuVendor: gpu.vendor,
+        hwCodecs: gpu.supportedHardwareCodecs,
+        hardwareReady: gpu.isHardwareLikely,
+        diskStream: hasDiskStream,
+        online: navigator.onLine,
+        viewport: `${window.innerWidth}x${window.innerHeight}`,
+        screen: `${window.screen.width}x${window.screen.height}`,
+      },
+    });
   });
 }
 
@@ -342,12 +501,14 @@ async function pinClip(slot: PinnedSlot, clip: ClipMetadata): Promise<void> {
     await refreshPinnedBar();
     renderQueue();
   } catch (err) {
+    void logError('pin_save_error', err, 'storage', { slot, fileName: clip.name });
     alert(err instanceof Error ? err.message : String(err));
   }
 }
 
 applyPinnedBtn.addEventListener('click', async () => {
   if (isBusy) return;
+  const startMs = performance.now();
   try {
     const introLoaded = await loadPinnedSlot('intro');
     if (introLoaded) {
@@ -362,13 +523,20 @@ applyPinnedBtn.addEventListener('click', async () => {
       clips = [...clips, clip];
     }
     recomputeAndRender();
+    void logEvent({
+      event: 'apply_defaults',
+      timings: { elapsedMs: Math.round(performance.now() - startMs) },
+      context: { hasIntro: Boolean(introLoaded), hasOutro: Boolean(outroLoaded) },
+    });
   } catch (err) {
+    void logError('apply_defaults_error', err, 'storage');
     alert(`Could not load saved default: ${err instanceof Error ? err.message : String(err)}`);
   }
 });
 
 async function appendPendingFiles(items: PendingInputFile[], position: 'intro' | 'append' | 'outro'): Promise<void> {
   if (!items.length) return;
+  const batchStart = performance.now();
   const probed: ClipMetadata[] = [];
   const failures: string[] = [];
 
@@ -376,11 +544,20 @@ async function appendPendingFiles(items: PendingInputFile[], position: 'intro' |
   compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Inspecting headers for ${items.length} file(s)…</div>`;
 
   for (const item of items) {
+    const fileStart = performance.now();
     try {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      probed.push(await probeVideoFile(item.file, id, item.fileHandle));
+      const meta = await probeVideoFile(item.file, id, item.fileHandle);
+      probed.push(meta);
     } catch (err) {
       failures.push(`${item.file.name}: ${err instanceof Error ? err.message : String(err)}`);
+      void logError(
+        'probe_error',
+        err,
+        'probeVideoFile',
+        { fileName: item.file.name, fileSize: item.file.size },
+        { probeMs: Math.round(performance.now() - fileStart) },
+      );
     }
   }
 
@@ -394,6 +571,31 @@ async function appendPendingFiles(items: PendingInputFile[], position: 'intro' |
     clips = [...clips, ...probed];
   }
   recomputeAndRender();
+
+  void logEvent({
+    event: 'probe_batch',
+    timings: {
+      totalProbeMs: Math.round(performance.now() - batchStart),
+      fileCount: items.length,
+      probedCount: probed.length,
+      failedCount: failures.length,
+    },
+    context: {
+      position,
+      clips: probed.map((c) => ({
+        name: c.name,
+        sizeBytes: c.sizeBytes,
+        durationSec: c.durationSec,
+        videoCodec: c.videoCodec,
+        width: c.width,
+        height: c.height,
+        fps: c.fps,
+        audioCodec: c.audioCodec,
+      })),
+      canPacketCopy: compat?.canPacketCopy ?? null,
+      profileCount: compat?.profiles.length ?? 0,
+    },
+  });
 }
 
 function estimateOutputBytes(): { bytes: number; label: string } {
@@ -551,6 +753,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
   const reference = clips[compat.referenceIndex];
   if (!reference) return;
 
+  const jobStart = performance.now();
   isBusy = true;
   renderQueue();
   await acquireWakeLock();
@@ -567,12 +770,14 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
       const targetClip = clips[idx];
       if (!targetClip) continue;
       let normalizedFile: File;
+      let usedWorker = true;
       try {
         normalizedFile = await runNormalizeInWorker(targetClip, reference);
       } catch (workerErr) {
         if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
           throw workerErr;
         }
+        usedWorker = false;
         activeWorker?.terminate();
         activeWorker = null;
         activeAbort = new AbortController();
@@ -595,6 +800,20 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
 
       const freshClip = await probeVideoFile(normalizedFile, targetClip.id);
       clips[idx] = freshClip;
+
+      void logEvent({
+        event: 'normalize_clip_done',
+        timings: { elapsedMs: Math.round(performance.now() - jobStart) },
+        context: {
+          clipName: targetClip.name,
+          referenceName: reference.name,
+          container: selectedContainer,
+          quality: selectedQuality,
+          usedWorker,
+          outputSizeBytes: freshClip.sizeBytes,
+          gpu: gpuCaps?.adapterName ?? null,
+        },
+      });
     }
 
     cancelBtn.style.display = 'none';
@@ -602,8 +821,8 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
     recomputeAndRender();
 
     if (compat && !compat.canPacketCopy) {
-      const onlySpsDiffs = compat.mismatchedIndices.every(
-        (idx) => (compat?.clipDiffs[idx] ?? []).every((d) => d === 'SPS/PPS'),
+      const onlySpsDiffs = compat.mismatchedIndices.every((idx) =>
+        (compat?.clipDiffs[idx] ?? []).every((d) => d === 'SPS/PPS'),
       );
       if (onlySpsDiffs) {
         jobStageLabel.textContent =
@@ -615,10 +834,22 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
     if (err instanceof DOMException && err.name === 'AbortError') {
       jobStatusLabel.textContent = 'Cancelled';
       jobStageLabel.textContent = 'Normalization was cancelled.';
+      void logEvent({
+        event: 'normalize_cancelled',
+        level: 'warn',
+        timings: { elapsedMs: Math.round(performance.now() - jobStart) },
+      });
     } else {
       jobStatusLabel.textContent = 'Normalization Failed';
       jobError.style.display = 'block';
       jobError.textContent = err instanceof Error ? err.message : String(err);
+      void logError(
+        'normalize_error',
+        err,
+        'normalizeClipsByIndices',
+        { count: indices.length, container: selectedContainer, quality: selectedQuality },
+        { elapsedMs: Math.round(performance.now() - jobStart) },
+      );
     }
   } finally {
     activeWorker?.terminate();
@@ -988,7 +1219,10 @@ window.addEventListener('drop', async (e) => {
   }
 });
 
+let lastTrackedProgress: MixProgress | null = null;
+
 function updateProgressUI(p: MixProgress): void {
+  lastTrackedProgress = p;
   progressFill.style.width = `${p.percent.toFixed(1)}%`;
   jobPctLabel.textContent = `${p.percent.toFixed(1)}%`;
   jobStageLabel.textContent = p.stage;
@@ -1014,7 +1248,7 @@ function finishSuccessUI(usedMode: 'copy' | 'reencode', fileName: string, blob?:
 function runMixInWorker(
   saveHandle: FileSystemFileHandle | null,
   suggestedFileName: string,
-): Promise<{ usedMode: 'copy' | 'reencode'; fileName: string; blob?: Blob }> {
+): Promise<{ usedMode: 'copy' | 'reencode'; fileName: string; bytesWritten: number; elapsedSec: number; streamedToDisk: boolean; blob?: Blob }> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     activeWorker = worker;
@@ -1025,7 +1259,14 @@ function runMixInWorker(
         updateProgressUI(msg.progress);
       } else if (msg.type === 'done') {
         const blob = msg.buffer ? new Blob([msg.buffer], { type: msg.mimeType ?? 'video/mp4' }) : undefined;
-        resolve({ usedMode: msg.usedMode, fileName: msg.fileName, blob });
+        resolve({
+          usedMode: msg.usedMode,
+          fileName: msg.fileName,
+          bytesWritten: msg.bytesWritten,
+          elapsedSec: msg.elapsedSec,
+          streamedToDisk: msg.streamedToDisk,
+          blob,
+        });
       } else if (msg.type === 'cancelled') {
         reject(new DOMException('Cancelled', 'AbortError'));
       } else if (msg.type === 'error') {
@@ -1079,6 +1320,7 @@ mixBtn.addEventListener('click', async () => {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       }
+      void logError('save_picker_error', err, 'showSaveFilePicker');
       throw err;
     }
   }
@@ -1088,6 +1330,9 @@ mixBtn.addEventListener('click', async () => {
     fallbackDownloadUrl = null;
   }
 
+  const jobStart = performance.now();
+  const totalInputDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
+  lastTrackedProgress = null;
   isBusy = true;
   renderQueue();
   await acquireWakeLock();
@@ -1100,13 +1345,22 @@ mixBtn.addEventListener('click', async () => {
   cancelBtn.disabled = false;
 
   try {
+    let usedMode: 'copy' | 'reencode';
+    let fileName: string;
+    let bytesWritten: number;
+    let elapsedSec: number;
+    let streamedToDisk: boolean;
+    let usedWorker = true;
+    let blob: Blob | undefined;
+
     try {
       const workerResult = await runMixInWorker(saveHandle, suggestedFileName);
-      finishSuccessUI(workerResult.usedMode, workerResult.fileName, workerResult.blob);
+      ({ usedMode, fileName, bytesWritten, elapsedSec, streamedToDisk, blob } = workerResult);
     } catch (workerErr) {
       if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
         throw workerErr;
       }
+      usedWorker = false;
       activeWorker?.terminate();
       activeWorker = null;
       activeAbort = new AbortController();
@@ -1123,17 +1377,79 @@ mixBtn.addEventListener('click', async () => {
         signal: activeAbort.signal,
         onProgress: updateProgressUI,
       });
-      finishSuccessUI(result.usedMode, result.fileName, result.blob);
+      usedMode = result.usedMode;
+      fileName = result.fileName;
+      bytesWritten = result.bytesWritten;
+      elapsedSec = result.elapsedSec;
+      streamedToDisk = result.streamedToDisk;
+      blob = result.blob;
     }
+
+    finishSuccessUI(usedMode, fileName, blob);
+    void logEvent({
+      event: 'mix_done',
+      timings: {
+        totalWallMs: Math.round(performance.now() - jobStart),
+        elapsedSec: Number(elapsedSec.toFixed(2)),
+        speedMultiplier:
+          elapsedSec > 0 ? Number((totalInputDur / elapsedSec).toFixed(2)) : null,
+        bytesWritten,
+      },
+      context: {
+        usedMode,
+        usedWorker,
+        streamedToDisk,
+        container: selectedContainer,
+        resolution: selectedResolution,
+        fps: selectedFps,
+        quality: selectedQuality,
+        clipCount: clips.length,
+        totalInputDurationSec: Number(totalInputDur.toFixed(2)),
+        gpu: gpuCaps?.adapterName ?? null,
+      },
+    });
   } catch (err) {
     cancelBtn.style.display = 'none';
+    const snapshot = lastTrackedProgress as MixProgress | null;
     if (err instanceof DOMException && err.name === 'AbortError') {
       jobStatusLabel.textContent = 'Cancelled';
       jobStageLabel.textContent = 'Mixing was cancelled.';
+      void logEvent({
+        event: 'mix_cancelled',
+        level: 'warn',
+        timings: {
+          elapsedMs: Math.round(performance.now() - jobStart),
+          percent: snapshot ? Number(snapshot.percent.toFixed(1)) : 0,
+        },
+        context: {
+          phase: snapshot?.phase ?? 'unknown',
+          clipCount: clips.length,
+        },
+      });
     } else {
       jobStatusLabel.textContent = 'Export Failed';
       jobError.style.display = 'block';
       jobError.textContent = err instanceof Error ? err.message : String(err);
+      void logError(
+        'mix_error',
+        err,
+        'mixVideos',
+        {
+          mode: selectedMode,
+          container: selectedContainer,
+          resolution: selectedResolution,
+          fps: selectedFps,
+          quality: selectedQuality,
+          clipCount: clips.length,
+          lastPhase: snapshot?.phase ?? null,
+          lastStage: snapshot?.stage ?? null,
+          gpu: gpuCaps?.adapterName ?? null,
+        },
+        {
+          elapsedMs: Math.round(performance.now() - jobStart),
+          percent: snapshot ? Number(snapshot.percent.toFixed(1)) : 0,
+        },
+      );
     }
   } finally {
     activeWorker?.terminate();
@@ -1172,8 +1488,10 @@ setupSegmented<QualityPreset>(qualitySegmented, (val) => {
   updateEstimateUI();
 });
 
+initGlobalErrorHandlers();
 initTheme();
 updateEnvironmentBadges();
 updateModeDescription();
 renderQueue();
+renderLogsUI();
 void refreshPinnedBar();
