@@ -20,12 +20,11 @@ import {
   VideoSampleSink,
   VideoSampleSource,
   getFirstEncodableAudioCodec,
-  getFirstEncodableVideoCodec,
   type AudioCodec,
   type Quality,
   type StreamTargetChunk,
-  type VideoCodec,
 } from 'mediabunny';
+import { selectBestVideoCodec } from './gpu';
 import { analyzeCompatibility } from './probe';
 import type {
   ClipMetadata,
@@ -34,6 +33,7 @@ import type {
   MixResult,
   OutputContainer,
   QualityPreset,
+  TargetFps,
   TargetResolution,
 } from './types';
 
@@ -42,9 +42,19 @@ export interface MixOptions {
   mode: MixMode;
   container: OutputContainer;
   targetResolution: TargetResolution;
+  targetFps: TargetFps;
   quality: QualityPreset;
   suggestedFileName: string;
   writableStream?: FileSystemWritableFileStream | null;
+  signal?: AbortSignal;
+  onProgress?: (progress: MixProgress) => void;
+}
+
+export interface NormalizeClipOptions {
+  clip: ClipMetadata;
+  reference: ClipMetadata;
+  container: OutputContainer;
+  quality: QualityPreset;
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
 }
@@ -61,18 +71,27 @@ function resolveQuality(preset: QualityPreset): Quality {
 }
 
 function resolveTargetResolution(
-  clips: ClipMetadata[],
-  refIndex: number,
+  ref: ClipMetadata,
   targetResolution: TargetResolution,
 ): { width: number; height: number } {
   if (targetResolution === '1080p') return { width: 1920, height: 1080 };
   if (targetResolution === '720p') return { width: 1280, height: 720 };
   if (targetResolution === '4k') return { width: 3840, height: 2160 };
-  const ref = clips[refIndex] ?? clips[0];
   return {
     width: makeEven(ref.width || 1920),
     height: makeEven(ref.height || 1080),
   };
+}
+
+function resolveTargetFps(ref: ClipMetadata, targetFps: TargetFps): number | null {
+  if (targetFps === 'vfr') return null;
+  if (targetFps === '24') return 24;
+  if (targetFps === '30') return 30;
+  if (targetFps === '60') return 60;
+  if (ref.fps && Number.isFinite(ref.fps) && ref.fps > 1) {
+    return Math.round(Math.min(120, Math.max(15, ref.fps)) * 100) / 100;
+  }
+  return 30;
 }
 
 function effectiveClipDuration(clip: ClipMetadata): number {
@@ -173,12 +192,38 @@ function createSilentSamples(
   return samples;
 }
 
+function makeProgressEmitter(
+  startMs: number,
+  totalDuration: number,
+  getBytesWritten: () => number,
+  onProgress?: (progress: MixProgress) => void,
+) {
+  return (phase: MixProgress['phase'], percent: number, stage: string, processedSec: number) => {
+    const elapsedSec = (performance.now() - startMs) / 1000;
+    const speedMultiplier = elapsedSec > 0.25 && processedSec > 0 ? processedSec / elapsedSec : null;
+    const remainingSec =
+      speedMultiplier && speedMultiplier > 0
+        ? Math.max(0, (totalDuration - processedSec) / speedMultiplier)
+        : null;
+    onProgress?.({
+      phase,
+      percent: Math.max(0, Math.min(100, percent)),
+      stage,
+      elapsedSec,
+      etaSec: remainingSec,
+      speedMultiplier,
+      bytesWritten: getBytesWritten(),
+    });
+  };
+}
+
 export async function mixVideos(options: MixOptions): Promise<MixResult> {
   const {
     clips,
     mode,
     container,
     targetResolution,
+    targetFps,
     quality,
     suggestedFileName,
     writableStream,
@@ -207,29 +252,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
           ? 'copy'
           : 'reencode';
 
-  const emitProgress = (
-    phase: MixProgress['phase'],
-    percent: number,
-    stage: string,
-    processedSec: number,
-  ) => {
-    const elapsedSec = (performance.now() - startMs) / 1000;
-    const speedMultiplier = elapsedSec > 0.25 && processedSec > 0 ? processedSec / elapsedSec : null;
-    const remainingSec =
-      speedMultiplier && speedMultiplier > 0
-        ? Math.max(0, (totalDuration - processedSec) / speedMultiplier)
-        : null;
-    onProgress?.({
-      phase,
-      percent: Math.max(0, Math.min(100, percent)),
-      stage,
-      elapsedSec,
-      etaSec: remainingSec,
-      speedMultiplier,
-      bytesWritten,
-    });
-  };
-
+  const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
   emitProgress('preparing', 0, 'Initializing output container…', 0);
 
   const target = writableStream
@@ -252,14 +275,20 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
 
   try {
     if (useMode === 'copy') {
-      await runPacketCopy(clips, output, totalDuration, signal, (pct, stage, processedSec) =>
-        emitProgress('copying', pct, stage, processedSec),
+      await runPacketCopy(
+        clips,
+        compat.referenceIndex,
+        output,
+        totalDuration,
+        signal,
+        (pct, stage, processedSec) => emitProgress('copying', pct, stage, processedSec),
       );
     } else {
       await runWebCodecsReencode(
         clips,
-        compat.referenceIndex,
+        clips[compat.referenceIndex] ?? clips[0],
         targetResolution,
+        targetFps,
         quality,
         container,
         output,
@@ -270,17 +299,27 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     }
 
     throwIfAborted(signal);
-    emitProgress('finalizing', 99, 'Finalizing container headers…', totalDuration);
+    emitProgress('finalizing', 99, 'Writing final index & closing file…', totalDuration);
     await output.finalize();
 
-    const elapsedSec = (performance.now() - startMs) / 1000;
-    emitProgress('done', 100, 'Completed', totalDuration);
+    if (writableStream) {
+      await writableStream.close();
+    }
 
-    let blob: Blob | undefined;
-    if (target instanceof BufferTarget && target.buffer) {
-      const mime = await output.getMimeType();
-      blob = new Blob([target.buffer], { type: mime || 'video/mp4' });
-      bytesWritten = blob.size;
+    const elapsedSec = (performance.now() - startMs) / 1000;
+    emitProgress('done', 100, `Done in ${elapsedSec.toFixed(1)}s`, totalDuration);
+
+    if (target instanceof BufferTarget) {
+      const mimeType = container === 'mkv' ? 'video/x-matroska' : 'video/mp4';
+      const blob = new Blob([target.buffer!], { type: mimeType });
+      return {
+        usedMode: useMode,
+        fileName: suggestedFileName,
+        bytesWritten: blob.size,
+        elapsedSec,
+        blob,
+        streamedToDisk: false,
+      };
     }
 
     return {
@@ -288,8 +327,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
       fileName: suggestedFileName,
       bytesWritten,
       elapsedSec,
-      blob,
-      streamedToDisk: Boolean(writableStream),
+      streamedToDisk: true,
     };
   } catch (err) {
     try {
@@ -310,16 +348,73 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   }
 }
 
+/**
+ * Re-encode a single mismatched clip to match the dominant reference clip's codec,
+ * resolution, FPS, and audio settings while preserving trim points.
+ */
+export async function normalizeClipToReference(options: NormalizeClipOptions): Promise<Blob> {
+  const { clip, reference, container, quality, signal, onProgress } = options;
+  const startMs = performance.now();
+  const totalDuration = effectiveClipDuration(clip);
+  let bytesWritten = 0;
+
+  const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
+  emitProgress('preparing', 0, `Normalizing ${clip.name} to match ${reference.name}…`, 0);
+
+  const target = new BufferTarget();
+  target.on('write', ({ end }) => {
+    if (end > bytesWritten) bytesWritten = end;
+  });
+
+  const format =
+    container === 'mkv' ? new MkvOutputFormat() : new Mp4OutputFormat({ fastStart: 'in-memory' });
+  const output = new Output({ format, target });
+
+  try {
+    await runWebCodecsReencode(
+      [clip],
+      reference,
+      'auto',
+      'match',
+      quality,
+      container,
+      output,
+      totalDuration,
+      signal,
+      (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
+    );
+    throwIfAborted(signal);
+    emitProgress('finalizing', 99, 'Finalizing normalized clip…', totalDuration);
+    await output.finalize();
+
+    const elapsedSec = (performance.now() - startMs) / 1000;
+    emitProgress('done', 100, `Normalized in ${elapsedSec.toFixed(1)}s`, totalDuration);
+    const mimeType = container === 'mkv' ? 'video/x-matroska' : 'video/mp4';
+    return new Blob([target.buffer!], { type: mimeType });
+  } catch (err) {
+    try {
+      if (output.state === 'started' || output.state === 'pending') {
+        await output.cancel();
+      }
+    } catch {
+      // Ignore cleanup error
+    }
+    throw err;
+  }
+}
+
 async function runPacketCopy(
   clips: ClipMetadata[],
+  refIndex: number,
   output: Output,
   totalDuration: number,
   signal: AbortSignal | undefined,
   report: (pct: number, stage: string, processedSec: number) => void,
 ): Promise<void> {
+  const refClip = clips[refIndex] ?? clips[0];
   const headInput = new Input({
     formats: ALL_FORMATS,
-    source: new BlobSource(clips[0].file),
+    source: new BlobSource(refClip.file),
   });
 
   let videoSource: EncodedVideoPacketSource;
@@ -329,9 +424,9 @@ async function runPacketCopy(
 
   try {
     const vTrack = await headInput.getPrimaryVideoTrack();
-    if (!vTrack) throw new Error(`Missing video track in ${clips[0].name}`);
+    if (!vTrack) throw new Error(`Missing video track in ${refClip.name}`);
     const vCodec = await vTrack.getCodec();
-    if (!vCodec) throw new Error(`Unsupported video codec in ${clips[0].name}`);
+    if (!vCodec) throw new Error(`Unsupported video codec in ${refClip.name}`);
 
     videoDecoderConfig = await vTrack.getDecoderConfig();
     const rotation = await vTrack.getRotation();
@@ -341,6 +436,7 @@ async function runPacketCopy(
     output.addVideoTrack(videoSource, {
       rotation,
       flip,
+      frameRate: refClip.fps ?? undefined,
       decoderConfig: videoDecoderConfig ?? undefined,
     });
 
@@ -477,8 +573,9 @@ async function runPacketCopy(
 
 async function runWebCodecsReencode(
   clips: ClipMetadata[],
-  refIndex: number,
+  ref: ClipMetadata,
   targetResolution: TargetResolution,
+  targetFpsMode: TargetFps,
   qualityPreset: QualityPreset,
   container: OutputContainer,
   output: Output,
@@ -486,16 +583,19 @@ async function runWebCodecsReencode(
   signal: AbortSignal | undefined,
   report: (pct: number, stage: string, processedSec: number) => void,
 ): Promise<void> {
-  const { width, height } = resolveTargetResolution(clips, refIndex, targetResolution);
+  const { width, height } = resolveTargetResolution(ref, targetResolution);
+  const cfrFps = resolveTargetFps(ref, targetFpsMode);
   const quality = resolveQuality(qualityPreset);
-  const preferredVideo: VideoCodec[] =
-    container === 'mkv' ? ['avc', 'hevc', 'vp9', 'av1'] : ['avc', 'hevc', 'av1'];
+  const preferredVideo =
+    container === 'mkv' ? (['avc', 'hevc', 'vp9', 'av1'] as const) : (['avc', 'hevc', 'av1'] as const);
   const preferredAudio: AudioCodec[] = container === 'mkv' ? ['aac', 'opus'] : ['aac'];
 
-  const videoCodec =
-    (await getFirstEncodableVideoCodec(preferredVideo, { width, height })) ?? 'avc';
-  const anyAudio = clips.some((c) => c.hasAudio);
-  const ref = clips[refIndex] ?? clips[0];
+  const { codec: videoCodec, preferHardware } = await selectBestVideoCodec(
+    [...preferredVideo],
+    width,
+    height,
+  );
+  const anyAudio = clips.some((c) => c.hasAudio) || ref.hasAudio;
   const targetSampleRate = ref.sampleRate || 48000;
   const targetChannels = ref.channels || 2;
   const audioCodec = anyAudio
@@ -510,8 +610,9 @@ async function runWebCodecsReencode(
     quality,
     keyFrameInterval: 2,
     sizeChangeBehavior: 'contain',
+    hardwareAcceleration: preferHardware ? 'prefer-hardware' : 'no-preference',
   });
-  output.addVideoTrack(videoSource);
+  output.addVideoTrack(videoSource, cfrFps ? { frameRate: cfrFps } : undefined);
 
   let audioSource: AudioSampleSource | null = null;
   if (anyAudio && audioCodec) {
@@ -531,6 +632,7 @@ async function runWebCodecsReencode(
   let clipOffset = 0;
   let maxVideoEnd = 0;
   let maxAudioEnd = 0;
+  let cfrFrameIdx = 0;
   let lastReportTs = 0;
 
   for (let i = 0; i < clips.length; i++) {
@@ -557,9 +659,14 @@ async function runWebCodecsReencode(
 
       const pumpVideo = async () => {
         const vSink = new VideoSampleSink(vTrack);
+        const frameStep = cfrFps ? 1 / cfrFps : 0;
+        const clipStartTick = cfrFps ? Math.max(cfrFrameIdx, Math.round(clipOffset * cfrFps)) : 0;
+        if (cfrFps) cfrFrameIdx = clipStartTick;
+        const clipBaseTs = cfrFps ? clipStartTick * frameStep : vClipStart;
+
         for await (const sample of vSink.samples(vStartAbs, vEndAbs)) {
           throwIfAborted(signal);
-          const shiftedTs = Math.max(0, sample.timestamp - vStartAbs + vClipStart);
+          const relTs = Math.max(0, sample.timestamp - vStartAbs);
           const dur = sample.duration > 0 ? sample.duration : 1 / (clip.fps || 30);
 
           try {
@@ -569,37 +676,69 @@ async function runWebCodecsReencode(
               sample.rotation === 0 &&
               !sample.flip;
 
-            if (exactMatch) {
-              sample.setTimestamp(shiftedTs);
-              await videoSource.add(sample);
+            if (!cfrFps) {
+              const shiftedTs = clipBaseTs + relTs;
+              if (exactMatch) {
+                sample.setTimestamp(shiftedTs);
+                await videoSource.add(sample);
+              } else {
+                ctx.fillStyle = '#000000';
+                ctx.fillRect(0, 0, width, height);
+                sample.drawWithFit(ctx, { fit: 'contain' });
+                const normalized = new VideoSample(canvas, {
+                  timestamp: shiftedTs,
+                  duration: dur,
+                });
+                try {
+                  await videoSource.add(normalized);
+                } finally {
+                  normalized.close();
+                }
+              }
+              const endTs = shiftedTs + dur;
+              if (endTs > maxVideoEnd) maxVideoEnd = endTs;
             } else {
-              ctx.fillStyle = '#000000';
-              ctx.fillRect(0, 0, width, height);
-              sample.drawWithFit(ctx, { fit: 'contain' });
-              const normalized = new VideoSample(canvas, {
-                timestamp: shiftedTs,
-                duration: dur,
-              });
-              try {
-                await videoSource.add(normalized);
-              } finally {
-                normalized.close();
+              const sampleEndGrid = clipBaseTs + relTs + dur;
+              let emitted = 0;
+              let paintedCanvas = false;
+
+              while (
+                cfrFrameIdx * frameStep < sampleEndGrid - frameStep * 0.25 &&
+                emitted < 30
+              ) {
+                const gridTs = cfrFrameIdx * frameStep;
+                if (!paintedCanvas) {
+                  ctx.fillStyle = '#000000';
+                  ctx.fillRect(0, 0, width, height);
+                  sample.drawWithFit(ctx, { fit: 'contain' });
+                  paintedCanvas = true;
+                }
+                const paced = new VideoSample(canvas, {
+                  timestamp: gridTs,
+                  duration: frameStep,
+                });
+                try {
+                  await videoSource.add(paced);
+                } finally {
+                  paced.close();
+                }
+                cfrFrameIdx++;
+                emitted++;
+                const endTs = gridTs + frameStep;
+                if (endTs > maxVideoEnd) maxVideoEnd = endTs;
               }
             }
           } finally {
             sample.close();
           }
 
-          const endTs = shiftedTs + dur;
-          if (endTs > maxVideoEnd) maxVideoEnd = endTs;
-
           const now = performance.now();
           if (now - lastReportTs > 150) {
             lastReportTs = now;
-            const processed = Math.min(totalDuration, endTs);
+            const processed = Math.min(totalDuration, maxVideoEnd);
             report(
               (processed / totalDuration) * 98,
-              `Encoding clip ${i + 1}/${clips.length}: ${clip.name}`,
+              `Encoding clip ${i + 1}/${clips.length}: ${clip.name}${preferHardware ? ' (GPU)' : ''}`,
               processed,
             );
           }

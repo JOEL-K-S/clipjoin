@@ -62,6 +62,10 @@
       </div>
 
       <div class="status-cluster">
+        <span id="gpuBadge" class="status-chip">
+          <span class="status-dot"></span>
+          <span class="status-text">GPU…</span>
+        </span>
         <span id="streamBadge" class="status-chip">
           <span class="status-dot"></span>
           <span class="status-text">Checking…</span>
@@ -161,6 +165,13 @@
         </div>
       </div>
 
+      <div id="profileBar" class="profile-bar" style="display: none;">
+        <div id="profilePills" class="profile-pills"></div>
+        <button id="normalizeAllBtn" class="btn-secondary btn-compact" type="button" style="display: none;">
+          Convert Mismatched
+        </button>
+      </div>
+
       <div class="queue" id="queueList"></div>
     </section>
 
@@ -195,6 +206,17 @@
           <button type="button" class="seg-btn" data-value="1080p" aria-checked="false">1080p</button>
           <button type="button" class="seg-btn" data-value="720p" aria-checked="false">720p</button>
           <button type="button" class="seg-btn" data-value="4k" aria-checked="false">4K</button>
+        </div>
+      </div>
+
+      <div class="control-group" id="fpsOptions" style="display: none;">
+        <span class="control-label">Frame Rate (CFR)</span>
+        <div class="segmented" id="fpsSegmented" role="radiogroup" aria-label="Output Frame Rate">
+          <button type="button" class="seg-btn is-active" data-value="match" aria-checked="true">Match</button>
+          <button type="button" class="seg-btn" data-value="30" aria-checked="false">30</button>
+          <button type="button" class="seg-btn" data-value="60" aria-checked="false">60</button>
+          <button type="button" class="seg-btn" data-value="24" aria-checked="false">24</button>
+          <button type="button" class="seg-btn" data-value="vfr" aria-checked="false">VFR</button>
         </div>
       </div>
 

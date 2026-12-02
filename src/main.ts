@@ -1,5 +1,6 @@
 import './styles.css';
-import { mixVideos } from './mixer';
+import { detectGpuCapabilities } from './gpu';
+import { mixVideos, normalizeClipToReference } from './mixer';
 import { analyzeCompatibility, probeVideoFile } from './probe';
 import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
 import type {
@@ -9,9 +10,10 @@ import type {
   MixProgress,
   OutputContainer,
   QualityPreset,
+  TargetFps,
   TargetResolution,
 } from './types';
-import type { WorkerOutboundMessage, WorkerStartMessage } from './worker';
+import type { WorkerNormalizeMessage, WorkerOutboundMessage, WorkerStartMessage } from './worker';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -37,6 +39,7 @@ let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 let selectedMode: MixMode = 'auto';
 let selectedContainer: OutputContainer = 'mp4';
 let selectedResolution: TargetResolution = 'auto';
+let selectedFps: TargetFps = 'match';
 let selectedQuality: QualityPreset = 'high';
 let fileDragDepth = 0;
 
@@ -54,6 +57,9 @@ const queueList = $<HTMLDivElement>('queueList');
 const pinnedBar = $<HTMLDivElement>('pinnedBar');
 const pinnedPills = $<HTMLDivElement>('pinnedPills');
 const applyPinnedBtn = $<HTMLButtonElement>('applyPinnedBtn');
+const profileBar = $<HTMLDivElement>('profileBar');
+const profilePills = $<HTMLDivElement>('profilePills');
+const normalizeAllBtn = $<HTMLButtonElement>('normalizeAllBtn');
 const addIntroBtn = $<HTMLButtonElement>('addIntroBtn');
 const addVideosBtn = $<HTMLButtonElement>('addVideosBtn');
 const addOutroBtn = $<HTMLButtonElement>('addOutroBtn');
@@ -62,8 +68,10 @@ const mixBtn = $<HTMLButtonElement>('mixBtn');
 const modeSegmented = $<HTMLDivElement>('modeSegmented');
 const containerSegmented = $<HTMLDivElement>('containerSegmented');
 const resSegmented = $<HTMLDivElement>('resSegmented');
+const fpsSegmented = $<HTMLDivElement>('fpsSegmented');
 const qualitySegmented = $<HTMLDivElement>('qualitySegmented');
 const reencodeOptions = $<HTMLDivElement>('reencodeOptions');
+const fpsOptions = $<HTMLDivElement>('fpsOptions');
 const qualityOptions = $<HTMLDivElement>('qualityOptions');
 const estimateRow = $<HTMLDivElement>('estimateRow');
 const estimateVal = $<HTMLSpanElement>('estimateVal');
@@ -82,6 +90,7 @@ const jobEtaLabel = $<HTMLSpanElement>('jobEtaLabel');
 const jobError = $<HTMLDivElement>('jobError');
 const cancelBtn = $<HTMLButtonElement>('cancelBtn');
 const downloadFallbackBtn = $<HTMLAnchorElement>('downloadFallbackBtn');
+const gpuBadge = $<HTMLSpanElement>('gpuBadge');
 const streamBadge = $<HTMLSpanElement>('streamBadge');
 const netBadge = $<HTMLSpanElement>('netBadge');
 const installAppBtn = $<HTMLButtonElement>('installAppBtn');
@@ -195,6 +204,23 @@ function updateEnvironmentBadges(): void {
   updateNet();
   window.addEventListener('online', updateNet);
   window.addEventListener('offline', updateNet);
+
+  void detectGpuCapabilities().then((gpu) => {
+    const codecs = gpu.supportedHardwareCodecs.map((c) => c.toUpperCase()).join('/');
+    if (gpu.isHardwareLikely) {
+      const label = gpu.adapterName ? `HW: ${gpu.adapterName}` : `HW ${codecs}`;
+      setStatusChip(gpuBadge, label.length > 26 ? `${label.slice(0, 25)}…` : label, 'ok');
+      gpuBadge.title =
+        `GPU: ${gpu.adapterName ?? 'Detected'} | Hardware encode: ${codecs}` +
+        (gpu.optimusHint
+          ? ' (Dual-GPU Windows tip: set Chrome/Edge to High Performance in Windows Graphics settings to use NVIDIA NVENC)'
+          : '');
+    } else {
+      setStatusChip(gpuBadge, 'CPU Encode', 'warn');
+      gpuBadge.title =
+        `GPU: ${gpu.adapterName ?? 'Unknown'} — WebCodecs hardware encode not reported; re-encode may run on CPU.`;
+    }
+  });
 }
 
 async function acquireWakeLock(): Promise<void> {
@@ -262,7 +288,7 @@ function setupSegmented<T extends string>(container: HTMLElement, onChange: (val
 }
 
 function setSegmentedDisabled(disabled: boolean): void {
-  [modeSegmented, containerSegmented, resSegmented, qualitySegmented].forEach((group) => {
+  [modeSegmented, containerSegmented, resSegmented, fpsSegmented, qualitySegmented].forEach((group) => {
     group.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
       b.disabled = disabled;
     });
@@ -439,6 +465,179 @@ function removeClip(index: number): void {
   recomputeAndRender();
 }
 
+function renderProfileBar(): void {
+  if (!compat || clips.length === 0 || compat.profiles.length === 0) {
+    profileBar.style.display = 'none';
+    return;
+  }
+
+  profileBar.style.display = 'flex';
+  profilePills.innerHTML = '';
+
+  compat.profiles.forEach((p, idx) => {
+    const pill = document.createElement('span');
+    pill.className = `profile-pill ${p.isDominant ? 'is-dominant' : ''}`;
+
+    const tag = document.createElement('span');
+    tag.className = 'profile-pill-tag';
+    tag.textContent = p.isDominant ? 'Main Profile' : `Profile ${idx + 1}`;
+
+    const txt = document.createElement('span');
+    txt.textContent = p.label;
+
+    const meta = document.createElement('span');
+    meta.className = 'profile-pill-meta';
+    meta.textContent = `· ${p.clipCount} clip${p.clipCount > 1 ? 's' : ''} (${fmtDuration(p.totalDurationSec)})`;
+
+    pill.append(tag, txt, meta);
+    profilePills.appendChild(pill);
+  });
+
+  const nonOnlySpsIndices = compat.mismatchedIndices.filter((idx) => {
+    const diffs = compat?.clipDiffs[idx] ?? [];
+    return diffs.some((d) => d !== 'SPS/PPS');
+  });
+
+  if (clips.length >= 2 && nonOnlySpsIndices.length > 0) {
+    normalizeAllBtn.style.display = 'inline-flex';
+    normalizeAllBtn.disabled = isBusy;
+    normalizeAllBtn.textContent = `Convert ${nonOnlySpsIndices.length} Mismatched`;
+  } else {
+    normalizeAllBtn.style.display = 'none';
+  }
+}
+
+function runNormalizeInWorker(clip: ClipMetadata, reference: ClipMetadata): Promise<File> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+    activeWorker = worker;
+
+    worker.addEventListener('message', (event: MessageEvent<WorkerOutboundMessage>) => {
+      const msg = event.data;
+      if (msg.type === 'progress') {
+        updateProgressUI(msg.progress);
+      } else if (msg.type === 'normalized') {
+        const blob = new Blob([msg.buffer], { type: msg.mimeType });
+        resolve(new File([blob], msg.fileName, { type: msg.mimeType }));
+      } else if (msg.type === 'cancelled') {
+        reject(new DOMException('Cancelled', 'AbortError'));
+      } else if (msg.type === 'error') {
+        reject(new Error(msg.message));
+      }
+    });
+
+    worker.addEventListener('error', (err) => {
+      reject(new Error(err.message || 'Normalization worker failed'));
+    });
+
+    const payload: WorkerNormalizeMessage = {
+      type: 'normalize',
+      clip,
+      reference,
+      container: selectedContainer,
+      quality: selectedQuality,
+    };
+
+    try {
+      worker.postMessage(payload);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+async function normalizeClipsByIndices(indices: number[]): Promise<void> {
+  if (isBusy || !compat || indices.length === 0) return;
+  const reference = clips[compat.referenceIndex];
+  if (!reference) return;
+
+  isBusy = true;
+  renderQueue();
+  await acquireWakeLock();
+
+  progressBox.classList.add('active');
+  jobStatusLabel.textContent = 'Normalizing Clips…';
+  jobError.style.display = 'none';
+  downloadFallbackBtn.style.display = 'none';
+  cancelBtn.style.display = 'inline-flex';
+  cancelBtn.disabled = false;
+
+  try {
+    for (const idx of indices) {
+      const targetClip = clips[idx];
+      if (!targetClip) continue;
+      let normalizedFile: File;
+      try {
+        normalizedFile = await runNormalizeInWorker(targetClip, reference);
+      } catch (workerErr) {
+        if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
+          throw workerErr;
+        }
+        activeWorker?.terminate();
+        activeWorker = null;
+        activeAbort = new AbortController();
+        const blob = await normalizeClipToReference({
+          clip: targetClip,
+          reference,
+          container: selectedContainer,
+          quality: selectedQuality,
+          signal: activeAbort.signal,
+          onProgress: updateProgressUI,
+        });
+        const base = targetClip.name.replace(/\.[^.]+$/, '');
+        normalizedFile = new File([blob], `${base}_matched.${selectedContainer}`, {
+          type: blob.type,
+        });
+      } finally {
+        activeWorker?.terminate();
+        activeWorker = null;
+      }
+
+      const freshClip = await probeVideoFile(normalizedFile, targetClip.id);
+      clips[idx] = freshClip;
+    }
+
+    cancelBtn.style.display = 'none';
+    jobStatusLabel.textContent = 'Clips Normalized';
+    recomputeAndRender();
+
+    if (compat && !compat.canPacketCopy) {
+      const onlySpsDiffs = compat.mismatchedIndices.every(
+        (idx) => (compat?.clipDiffs[idx] ?? []).every((d) => d === 'SPS/PPS'),
+      );
+      if (onlySpsDiffs) {
+        jobStageLabel.textContent =
+          'Resolution, FPS, and audio now match, but MP4 SPS/PPS headers still differ from the original encoder. Use Auto/Re-encode or MKV for export.';
+      }
+    }
+  } catch (err) {
+    cancelBtn.style.display = 'none';
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      jobStatusLabel.textContent = 'Cancelled';
+      jobStageLabel.textContent = 'Normalization was cancelled.';
+    } else {
+      jobStatusLabel.textContent = 'Normalization Failed';
+      jobError.style.display = 'block';
+      jobError.textContent = err instanceof Error ? err.message : String(err);
+    }
+  } finally {
+    activeWorker?.terminate();
+    activeWorker = null;
+    activeAbort = null;
+    isBusy = false;
+    await releaseWakeLock();
+    recomputeAndRender();
+  }
+}
+
+normalizeAllBtn.addEventListener('click', () => {
+  if (!compat) return;
+  const targets = compat.mismatchedIndices.filter((idx) =>
+    (compat?.clipDiffs[idx] ?? []).some((d) => d !== 'SPS/PPS'),
+  );
+  void normalizeClipsByIndices(targets);
+});
+
 function renderQueue(): void {
   const totalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
   const totalSize = clips.reduce((acc, c) => acc + c.sizeBytes, 0);
@@ -455,17 +654,19 @@ function renderQueue(): void {
   applyPinnedBtn.disabled = isBusy || (!pinnedSummary.intro && !pinnedSummary.outro);
   setSegmentedDisabled(isBusy);
   updateEstimateUI();
+  renderProfileBar();
 
   if (clips.length < 2) {
     compatBanner.className = 'callout';
     compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add at least two videos—such as an <strong>Intro</strong>, your <strong>Main</strong> video, and an <strong>Outro</strong>—to inspect compatibility.</div>`;
   } else if (compat?.canPacketCopy) {
     compatBanner.className = 'callout ok';
-    compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All clips match.</strong> Instant lossless packet copy is ready with zero re-encoding.</div>`;
+    compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All ${clips.length} clips match ${compat.referenceName}.</strong> Instant lossless packet copy is ready with zero re-encoding.</div>`;
   } else if (compat) {
+    const matchingCount = clips.length - compat.mismatchedIndices.length;
     const details = compat.reasons.map((r) => `• ${r}`).join('<br>');
     compatBanner.className = 'callout warn';
-    compatBanner.innerHTML = `${ICONS.warn}<div class="callout-body"><strong>Format differences detected</strong> against <em>${compat.referenceName}</em>:<br>${details}<br>Auto mode will use hardware WebCodecs re-encoding.</div>`;
+    compatBanner.innerHTML = `${ICONS.warn}<div class="callout-body"><strong>${matchingCount} of ${clips.length} clips match dominant profile</strong> (<em>${compat.referenceName}</em>):<br>${details}<br>You can convert mismatched short clips to match settings, or export with hardware WebCodecs re-encoding.</div>`;
   }
 
   if (clips.length === 0) {
@@ -519,6 +720,8 @@ function renderQueue(): void {
 
     const trimmed = isClipTrimmed(c);
     const trimmedDur = clipTrimmedDuration(c);
+    const diffs = compat?.clipDiffs[i] ?? [];
+    const hasConvertibleDiff = diffs.some((d) => d !== 'SPS/PPS');
 
     let tags = '';
     if (clips.length >= 3 && i === 0 && i !== refIdx) {
@@ -534,7 +737,9 @@ function renderQueue(): void {
       tags += '<span class="tag tag-diff">Trimmed</span>';
     }
     if (mismatched.has(i)) {
-      tags += '<span class="tag tag-diff">Differs</span>';
+      for (const d of diffs) {
+        tags += `<span class="tag tag-diff">${d}</span>`;
+      }
     }
 
     const audioTxt = c.hasAudio
@@ -555,6 +760,10 @@ function renderQueue(): void {
       : canPinOutro
         ? `<button type="button" class="row-icon-btn pin-btn ${isPinnedOutro ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Save as default Outro" aria-label="Save as default Outro">${ICONS.pin}</button>`
         : '';
+
+    const matchButtonHtml = hasConvertibleDiff
+      ? `<button type="button" class="clip-match-btn" ${isBusy ? 'disabled' : ''} title="Convert this clip to match dominant video resolution, FPS, and audio">Match Main</button>`
+      : '';
 
     const trimOpen = openTrimIds.has(c.id);
 
@@ -577,6 +786,7 @@ function renderQueue(): void {
         </div>
       </div>
       <div class="row-controls">
+        ${matchButtonHtml}
         ${pinButtonHtml}
         <button type="button" class="row-icon-btn trim-btn ${trimOpen || trimmed ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim start / end" aria-label="Trim start and end">${ICONS.scissors}</button>
         <button type="button" class="row-icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move up" aria-label="Move up">${ICONS.up}</button>
@@ -588,6 +798,10 @@ function renderQueue(): void {
     const nameEl = row.querySelector('.clip-name') as HTMLElement;
     nameEl.textContent = c.name;
     nameEl.title = c.name;
+
+    row.querySelector('.clip-match-btn')?.addEventListener('click', () => {
+      void normalizeClipsByIndices([i]);
+    });
 
     if (canPinIntro) {
       row.querySelector('.pin-btn')?.addEventListener('click', () => {
@@ -679,12 +893,13 @@ function updateModeDescription(): void {
       'Performs instant lossless packet copy when clips match, or hardware WebCodecs re-encoding when formats differ.';
   } else if (selectedMode === 'copy') {
     modeDesc.textContent =
-      'Zero re-encoding. Fastest possible merge; requires identical codecs, dimensions, and audio settings.';
+      'Zero re-encoding. Fastest possible merge; requires identical codecs, dimensions, FPS, and audio settings.';
   } else {
-    modeDesc.textContent = 'Decodes and re-encodes every clip into a unified stream at the chosen resolution.';
+    modeDesc.textContent = 'Decodes and re-encodes every clip into a unified stream at the chosen resolution and FPS.';
   }
 
   reencodeOptions.style.display = showReencodeControls ? 'flex' : 'none';
+  fpsOptions.style.display = showReencodeControls ? 'flex' : 'none';
   qualityOptions.style.display = showReencodeControls ? 'flex' : 'none';
   updateEstimateUI();
 }
@@ -716,7 +931,6 @@ async function openPicker(position: 'intro' | 'append' | 'outro'): Promise<void>
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       }
-      // Fall back to classic <input type="file">
     }
   }
 
@@ -829,6 +1043,7 @@ function runMixInWorker(
       mode: selectedMode,
       container: selectedContainer,
       targetResolution: selectedResolution,
+      targetFps: selectedFps,
       quality: selectedQuality,
       suggestedFileName,
       saveHandle,
@@ -892,7 +1107,6 @@ mixBtn.addEventListener('click', async () => {
       if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
         throw workerErr;
       }
-      // Fallback to main thread if Worker or worker-side createWritable is restricted
       activeWorker?.terminate();
       activeWorker = null;
       activeAbort = new AbortController();
@@ -902,6 +1116,7 @@ mixBtn.addEventListener('click', async () => {
         mode: selectedMode,
         container: selectedContainer,
         targetResolution: selectedResolution,
+        targetFps: selectedFps,
         quality: selectedQuality,
         suggestedFileName,
         writableStream,
@@ -948,6 +1163,9 @@ setupSegmented<OutputContainer>(containerSegmented, (val) => {
 setupSegmented<TargetResolution>(resSegmented, (val) => {
   selectedResolution = val;
   updateEstimateUI();
+});
+setupSegmented<TargetFps>(fpsSegmented, (val) => {
+  selectedFps = val;
 });
 setupSegmented<QualityPreset>(qualitySegmented, (val) => {
   selectedQuality = val;

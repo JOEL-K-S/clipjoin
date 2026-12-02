@@ -1,10 +1,11 @@
-import { mixVideos } from './mixer';
+import { mixVideos, normalizeClipToReference } from './mixer';
 import type {
   ClipMetadata,
   MixMode,
   MixProgress,
   OutputContainer,
   QualityPreset,
+  TargetFps,
   TargetResolution,
 } from './types';
 
@@ -14,9 +15,18 @@ export interface WorkerStartMessage {
   mode: MixMode;
   container: OutputContainer;
   targetResolution: TargetResolution;
+  targetFps: TargetFps;
   quality: QualityPreset;
   suggestedFileName: string;
   saveHandle?: FileSystemFileHandle | null;
+}
+
+export interface WorkerNormalizeMessage {
+  type: 'normalize';
+  clip: ClipMetadata;
+  reference: ClipMetadata;
+  container: OutputContainer;
+  quality: QualityPreset;
 }
 
 export interface WorkerCancelMessage {
@@ -35,77 +45,127 @@ export type WorkerOutboundMessage =
       buffer?: ArrayBuffer;
       mimeType?: string;
     }
+  | {
+      type: 'normalized';
+      fileName: string;
+      mimeType: string;
+      buffer: ArrayBuffer;
+    }
   | { type: 'cancelled' }
   | { type: 'error'; message: string };
 
 let activeController: AbortController | null = null;
 
-self.addEventListener('message', async (event: MessageEvent<WorkerStartMessage | WorkerCancelMessage>) => {
-  const msg = event.data;
-  if (msg.type === 'cancel') {
-    activeController?.abort();
-    return;
-  }
-
-  if (msg.type !== 'start') return;
-
-  activeController = new AbortController();
-  let writableStream: FileSystemWritableFileStream | null = null;
-
-  try {
-    if (msg.saveHandle) {
-      writableStream = await msg.saveHandle.createWritable();
+self.addEventListener(
+  'message',
+  async (event: MessageEvent<WorkerStartMessage | WorkerNormalizeMessage | WorkerCancelMessage>) => {
+    const msg = event.data;
+    if (msg.type === 'cancel') {
+      activeController?.abort();
+      return;
     }
 
-    const result = await mixVideos({
-      clips: msg.clips,
-      mode: msg.mode,
-      container: msg.container,
-      targetResolution: msg.targetResolution,
-      quality: msg.quality,
-      suggestedFileName: msg.suggestedFileName,
-      writableStream,
-      signal: activeController.signal,
-      onProgress: (progress) => {
-        const payload: WorkerOutboundMessage = { type: 'progress', progress };
+    if (msg.type === 'normalize') {
+      activeController = new AbortController();
+      try {
+        const blob = await normalizeClipToReference({
+          clip: msg.clip,
+          reference: msg.reference,
+          container: msg.container,
+          quality: msg.quality,
+          signal: activeController.signal,
+          onProgress: (progress) => {
+            self.postMessage({ type: 'progress', progress } satisfies WorkerOutboundMessage);
+          },
+        });
+        const buffer = await blob.arrayBuffer();
+        const base = msg.clip.name.replace(/\.[^.]+$/, '');
+        const fileName = `${base}_matched.${msg.container}`;
+        self.postMessage(
+          {
+            type: 'normalized',
+            fileName,
+            mimeType: blob.type || (msg.container === 'mkv' ? 'video/x-matroska' : 'video/mp4'),
+            buffer,
+          } satisfies WorkerOutboundMessage,
+          { transfer: [buffer] },
+        );
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          self.postMessage({ type: 'cancelled' } satisfies WorkerOutboundMessage);
+        } else {
+          self.postMessage({
+            type: 'error',
+            message: err instanceof Error ? err.message : String(err),
+          } satisfies WorkerOutboundMessage);
+        }
+      } finally {
+        activeController = null;
+      }
+      return;
+    }
+
+    if (msg.type !== 'start') return;
+
+    activeController = new AbortController();
+    let writableStream: FileSystemWritableFileStream | null = null;
+
+    try {
+      if (msg.saveHandle) {
+        writableStream = await msg.saveHandle.createWritable();
+      }
+
+      const result = await mixVideos({
+        clips: msg.clips,
+        mode: msg.mode,
+        container: msg.container,
+        targetResolution: msg.targetResolution,
+        targetFps: msg.targetFps,
+        quality: msg.quality,
+        suggestedFileName: msg.suggestedFileName,
+        writableStream,
+        signal: activeController.signal,
+        onProgress: (progress) => {
+          const payload: WorkerOutboundMessage = { type: 'progress', progress };
+          self.postMessage(payload);
+        },
+      });
+
+      if (result.blob) {
+        const buffer = await result.blob.arrayBuffer();
+        const payload: WorkerOutboundMessage = {
+          type: 'done',
+          usedMode: result.usedMode,
+          fileName: result.fileName,
+          bytesWritten: result.bytesWritten,
+          elapsedSec: result.elapsedSec,
+          streamedToDisk: result.streamedToDisk,
+          buffer,
+          mimeType: result.blob.type,
+        };
+        self.postMessage(payload, { transfer: [buffer] });
+      } else {
+        const payload: WorkerOutboundMessage = {
+          type: 'done',
+          usedMode: result.usedMode,
+          fileName: result.fileName,
+          bytesWritten: result.bytesWritten,
+          elapsedSec: result.elapsedSec,
+          streamedToDisk: result.streamedToDisk,
+        };
         self.postMessage(payload);
-      },
-    });
-
-    if (result.blob) {
-      const buffer = await result.blob.arrayBuffer();
-      const payload: WorkerOutboundMessage = {
-        type: 'done',
-        usedMode: result.usedMode,
-        fileName: result.fileName,
-        bytesWritten: result.bytesWritten,
-        elapsedSec: result.elapsedSec,
-        streamedToDisk: result.streamedToDisk,
-        buffer,
-        mimeType: result.blob.type,
-      };
-      self.postMessage(payload, { transfer: [buffer] });
-    } else {
-      const payload: WorkerOutboundMessage = {
-        type: 'done',
-        usedMode: result.usedMode,
-        fileName: result.fileName,
-        bytesWritten: result.bytesWritten,
-        elapsedSec: result.elapsedSec,
-        streamedToDisk: result.streamedToDisk,
-      };
-      self.postMessage(payload);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        self.postMessage({ type: 'cancelled' } satisfies WorkerOutboundMessage);
+      } else {
+        self.postMessage({
+          type: 'error',
+          message: err instanceof Error ? err.message : String(err),
+        } satisfies WorkerOutboundMessage);
+      }
+    } finally {
+      activeController = null;
     }
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      self.postMessage({ type: 'cancelled' } satisfies WorkerOutboundMessage);
-    } else {
-      self.postMessage({
-        type: 'error',
-        message: err instanceof Error ? err.message : String(err),
-      } satisfies WorkerOutboundMessage);
-    }
-  } finally {
-    activeController = null;
-  }
-});
+  },
+);

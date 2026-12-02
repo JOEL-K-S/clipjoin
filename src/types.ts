@@ -3,7 +3,9 @@ import type { AudioCodec, VideoCodec } from 'mediabunny';
 export type MixMode = 'auto' | 'copy' | 'reencode';
 export type OutputContainer = 'mp4' | 'mkv';
 export type TargetResolution = 'auto' | '1080p' | '720p' | '4k';
+export type TargetFps = 'match' | '24' | '30' | '60' | 'vfr';
 export type QualityPreset = 'compact' | 'balanced' | 'high';
+export type DiffTag = 'Codec' | 'SPS/PPS' | 'Res' | 'FPS' | 'Audio';
 
 export interface ClipMetadata {
   id: string;
@@ -30,12 +32,32 @@ export interface ClipMetadata {
   canDecodeAudio: boolean;
 }
 
+export interface ProfileSummary {
+  profileKey: string;
+  label: string;
+  clipIndices: number[];
+  clipCount: number;
+  totalDurationSec: number;
+  isDominant: boolean;
+  matchesDominantSpsPps: boolean;
+}
+
 export interface CompatibilityReport {
   canPacketCopy: boolean;
   referenceIndex: number;
   referenceName: string;
   mismatchedIndices: number[];
+  clipDiffs: Record<number, DiffTag[]>;
+  profiles: ProfileSummary[];
   reasons: string[];
+}
+
+export interface GpuCapabilities {
+  adapterName: string | null;
+  vendor: string | null;
+  isHardwareLikely: boolean;
+  supportedHardwareCodecs: VideoCodec[];
+  optimusHint: boolean;
 }
 
 export interface MixProgress {

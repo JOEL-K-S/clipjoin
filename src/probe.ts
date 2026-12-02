@@ -1,5 +1,5 @@
 import { ALL_FORMATS, BlobSource, Input } from 'mediabunny';
-import type { ClipMetadata, CompatibilityReport } from './types';
+import type { ClipMetadata, CompatibilityReport, DiffTag, ProfileSummary } from './types';
 
 function toHex(bytes: AllowSharedBufferSource | undefined | null): string | null {
   if (!bytes) return null;
@@ -11,6 +11,33 @@ function toHex(bytes: AllowSharedBufferSource | undefined | null): string | null
     out += view[i].toString(16).padStart(2, '0');
   }
   return out;
+}
+
+function trimmedClipDuration(c: ClipMetadata): number {
+  const start = Math.max(0, c.trimStart || 0);
+  const end = Math.min(c.durationSec, c.trimEnd > 0 ? c.trimEnd : c.durationSec);
+  return Math.max(0, end - start);
+}
+
+function buildProfileKey(c: ClipMetadata): string {
+  const fpsBucket = c.fps ? Math.round(c.fps) : 0;
+  return [
+    c.videoCodec ?? '?',
+    c.width ?? 0,
+    c.height ?? 0,
+    fpsBucket,
+    c.hasAudio ? `${c.audioCodec ?? '?'}@${c.sampleRate ?? 0}x${c.channels ?? 0}` : 'silent',
+  ].join('|');
+}
+
+function buildProfileLabel(c: ClipMetadata): string {
+  const codec = (c.videoCodec ?? '?').toUpperCase();
+  const res = `${c.width ?? '?'}×${c.height ?? '?'}`;
+  const fps = c.fps ? `${Math.round(c.fps * 100) / 100}fps` : '?fps';
+  const audio = c.hasAudio
+    ? `${(c.audioCodec ?? 'audio').toUpperCase()} ${c.sampleRate ? `${Math.round(c.sampleRate / 100) / 10}kHz` : ''}`
+    : 'Silent';
+  return `${codec} ${res} · ${fps} · ${audio}`;
 }
 
 /**
@@ -123,19 +150,53 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
       referenceIndex: 0,
       referenceName: '',
       mismatchedIndices: [],
+      clipDiffs: {},
+      profiles: [],
       reasons: ['No videos added.'],
     };
   }
 
-  let refIdx = 0;
-  for (let i = 1; i < clips.length; i++) {
-    const curDur = Math.max(0, clips[i].trimEnd - clips[i].trimStart);
-    const refDur = Math.max(0, clips[refIdx].trimEnd - clips[refIdx].trimStart);
-    if (curDur > refDur) {
-      refIdx = i;
+  // Group clips into profiles and rank by longest total trimmed duration (tie-break: clipCount)
+  const groupMap = new Map<string, { label: string; indices: number[]; totalDur: number }>();
+  clips.forEach((c, idx) => {
+    const key = buildProfileKey(c);
+    const dur = trimmedClipDuration(c);
+    const existing = groupMap.get(key);
+    if (existing) {
+      existing.indices.push(idx);
+      existing.totalDur += dur;
+    } else {
+      groupMap.set(key, { label: buildProfileLabel(c), indices: [idx], totalDur: dur });
+    }
+  });
+
+  const sortedGroups = Array.from(groupMap.entries()).sort(([, a], [, b]) => {
+    if (Math.abs(b.totalDur - a.totalDur) > 0.01) return b.totalDur - a.totalDur;
+    return b.indices.length - a.indices.length;
+  });
+
+  // Reference clip = longest single clip inside the dominant profile
+  const dominantIndices = sortedGroups[0][1].indices;
+  let refIdx = dominantIndices[0];
+  for (const idx of dominantIndices) {
+    if (trimmedClipDuration(clips[idx]) > trimmedClipDuration(clips[refIdx])) {
+      refIdx = idx;
     }
   }
   const ref = clips[refIdx];
+
+  const profiles: ProfileSummary[] = sortedGroups.map(([profileKey, g], groupIdx) => ({
+    profileKey,
+    label: g.label,
+    clipIndices: g.indices,
+    clipCount: g.indices.length,
+    totalDurationSec: g.totalDur,
+    isDominant: groupIdx === 0,
+    matchesDominantSpsPps: g.indices.every((idx) => {
+      const c = clips[idx];
+      return !c.videoDescriptionHex || !ref.videoDescriptionHex || c.videoDescriptionHex === ref.videoDescriptionHex;
+    }),
+  }));
 
   if (clips.length === 1) {
     return {
@@ -143,46 +204,64 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
       referenceIndex: 0,
       referenceName: ref.name,
       mismatchedIndices: [],
+      clipDiffs: {},
+      profiles,
       reasons: [],
     };
   }
 
   const mismatchedIndices: number[] = [];
+  const clipDiffs: Record<number, DiffTag[]> = {};
   const reasons: string[] = [];
 
   for (let i = 0; i < clips.length; i++) {
     if (i === refIdx) continue;
     const c = clips[i];
     const diffs: string[] = [];
+    const tags = new Set<DiffTag>();
 
     if (c.videoCodec !== ref.videoCodec) {
       diffs.push(`video codec (${c.videoCodec ?? '?'} vs ${ref.videoCodec ?? '?'})`);
+      tags.add('Codec');
     } else if (c.videoCodecString !== ref.videoCodecString) {
       diffs.push(`video profile (${c.videoCodecString ?? '?'} vs ${ref.videoCodecString ?? '?'})`);
+      tags.add('Codec');
     } else if (c.videoDescriptionHex && ref.videoDescriptionHex && c.videoDescriptionHex !== ref.videoDescriptionHex) {
       diffs.push('codec parameter headers (SPS/PPS) differ');
+      tags.add('SPS/PPS');
     }
 
     if (c.width !== ref.width || c.height !== ref.height) {
       diffs.push(`resolution (${c.width}×${c.height} vs ${ref.width}×${ref.height})`);
+      tags.add('Res');
+    }
+
+    if (c.fps && ref.fps && Math.abs(c.fps - ref.fps) > 1.0) {
+      diffs.push(`frame rate (${c.fps} fps vs ${ref.fps} fps)`);
+      tags.add('FPS');
     }
 
     if (c.hasAudio !== ref.hasAudio) {
       diffs.push('audio track presence mismatch');
+      tags.add('Audio');
     } else if (c.hasAudio && ref.hasAudio) {
       if (c.audioCodec !== ref.audioCodec) {
         diffs.push(`audio codec (${c.audioCodec ?? '?'} vs ${ref.audioCodec ?? '?'})`);
+        tags.add('Audio');
       }
       if (c.sampleRate !== ref.sampleRate) {
         diffs.push(`sample rate (${c.sampleRate}Hz vs ${ref.sampleRate}Hz)`);
+        tags.add('Audio');
       }
       if (c.channels !== ref.channels) {
         diffs.push(`channels (${c.channels}ch vs ${ref.channels}ch)`);
+        tags.add('Audio');
       }
     }
 
     if (diffs.length > 0) {
       mismatchedIndices.push(i);
+      clipDiffs[i] = Array.from(tags);
       reasons.push(`#${i + 1} ${c.name}: ${diffs.join(', ')}`);
     }
   }
@@ -192,6 +271,8 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
     referenceIndex: refIdx,
     referenceName: ref.name,
     mismatchedIndices,
+    clipDiffs,
+    profiles,
     reasons,
   };
 }

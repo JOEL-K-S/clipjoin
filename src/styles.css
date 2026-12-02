@@ -1034,3 +1034,69 @@ button:disabled {
     padding: 0 1rem 2.5rem;
   }
 }
+
+/* ---------- Detected Profile Bar & Match Actions ---------- */
+.profile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.6rem 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-grouped);
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.profile-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.profile-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.58rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.profile-pill.is-dominant {
+  border-color: var(--blue);
+  color: var(--text-primary);
+}
+
+.profile-pill-tag {
+  font-weight: 650;
+  color: var(--blue);
+}
+
+.profile-pill-meta {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.clip-match-btn {
+  padding: 0.26rem 0.56rem;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-grouped);
+  color: var(--blue);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.clip-match-btn:hover:not(:disabled) {
+  background: var(--blue-tint);
+  border-color: var(--blue);
+}
