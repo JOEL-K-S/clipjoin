@@ -1,18 +1,26 @@
 import './styles.css';
 import { mixVideos } from './mixer';
 import { analyzeCompatibility, probeVideoFile } from './probe';
+import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
 import type {
   ClipMetadata,
   CompatibilityReport,
   MixMode,
   MixProgress,
   OutputContainer,
+  QualityPreset,
   TargetResolution,
 } from './types';
+import type { WorkerOutboundMessage, WorkerStartMessage } from './worker';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+interface PendingInputFile {
+  file: File;
+  fileHandle?: FileSystemFileHandle;
 }
 
 let clips: ClipMetadata[] = [];
@@ -20,6 +28,8 @@ let compat: CompatibilityReport | null = null;
 let pendingInsertMode: 'intro' | 'append' | 'outro' = 'append';
 let dragStartIndex: number | null = null;
 let activeAbort: AbortController | null = null;
+let activeWorker: Worker | null = null;
+let wakeLockSentinel: WakeLockSentinel | null = null;
 let isBusy = false;
 let fallbackDownloadUrl: string | null = null;
 let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
@@ -27,7 +37,11 @@ let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 let selectedMode: MixMode = 'auto';
 let selectedContainer: OutputContainer = 'mp4';
 let selectedResolution: TargetResolution = 'auto';
+let selectedQuality: QualityPreset = 'high';
 let fileDragDepth = 0;
+
+const openTrimIds = new Set<string>();
+let pinnedSummary: { intro: string | null; outro: string | null } = { intro: null, outro: null };
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -37,6 +51,9 @@ const $ = <T extends HTMLElement>(id: string): T => {
 
 const fileInput = $<HTMLInputElement>('fileInput');
 const queueList = $<HTMLDivElement>('queueList');
+const pinnedBar = $<HTMLDivElement>('pinnedBar');
+const pinnedPills = $<HTMLDivElement>('pinnedPills');
+const applyPinnedBtn = $<HTMLButtonElement>('applyPinnedBtn');
 const addIntroBtn = $<HTMLButtonElement>('addIntroBtn');
 const addVideosBtn = $<HTMLButtonElement>('addVideosBtn');
 const addOutroBtn = $<HTMLButtonElement>('addOutroBtn');
@@ -45,12 +62,17 @@ const mixBtn = $<HTMLButtonElement>('mixBtn');
 const modeSegmented = $<HTMLDivElement>('modeSegmented');
 const containerSegmented = $<HTMLDivElement>('containerSegmented');
 const resSegmented = $<HTMLDivElement>('resSegmented');
+const qualitySegmented = $<HTMLDivElement>('qualitySegmented');
 const reencodeOptions = $<HTMLDivElement>('reencodeOptions');
+const qualityOptions = $<HTMLDivElement>('qualityOptions');
+const estimateRow = $<HTMLDivElement>('estimateRow');
+const estimateVal = $<HTMLSpanElement>('estimateVal');
 const modeDesc = $<HTMLParagraphElement>('modeDesc');
 const compatBanner = $<HTMLDivElement>('compatBanner');
 const progressBox = $<HTMLDivElement>('progressBox');
 const progressFill = $<HTMLDivElement>('progressFill');
 const jobStatusLabel = $<HTMLSpanElement>('jobStatusLabel');
+const wakeBadge = $<HTMLSpanElement>('wakeBadge');
 const jobPctLabel = $<HTMLSpanElement>('jobPctLabel');
 const jobStageLabel = $<HTMLDivElement>('jobStageLabel');
 const jobSpeedLabel = $<HTMLSpanElement>('jobSpeedLabel');
@@ -67,13 +89,19 @@ const themeToggleBtn = $<HTMLButtonElement>('themeToggleBtn');
 const dropOverlay = $<HTMLDivElement>('dropOverlay');
 
 const ICONS = {
-  check: '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="m7 10.2 2 2 4-4.2"/></svg>',
-  warn: '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2 2.6 16.2h14.8L10 3.2Z"/><path d="M10 8v4M10 14v.2"/></svg>',
-  info: '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v4.5M10 6.5v.2"/></svg>',
+  check:
+    '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="m7 10.2 2 2 4-4.2"/></svg>',
+  warn:
+    '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2 2.6 16.2h14.8L10 3.2Z"/><path d="M10 8v4M10 14v.2"/></svg>',
+  info:
+    '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v4.5M10 6.5v.2"/></svg>',
   grip: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6h.1M7 10h.1M7 14h.1M13 6h.1M13 10h.1M13 14h.1"/></svg>',
   up: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 12 10 7.5 14.5 12"/></svg>',
   down: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 8 10 12.5 14.5 8"/></svg>',
   close: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8"/></svg>',
+  scissors:
+    '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="6.5" r="2.2"/><circle cx="6" cy="13.5" r="2.2"/><path d="M8 7.5 16 14M8 12.5 16 6"/></svg>',
+  pin: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 3.5 16.5 7.5l-2 2-1.5-.5-3 3 .5 2.5-1.5 1.5-2.5-2.5-3 3-.5-.5 3-3L4.5 10.5l1.5-1.5 2.5.5 3-3-.5-1.5 1.5-1.5Z"/></svg>',
   film: '<svg class="sf empty-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/></svg>',
 };
 
@@ -102,11 +130,43 @@ function fmtDuration(sec: number): string {
   return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
 }
 
+function fmtTimestampInput(sec: number): string {
+  const clamped = Math.max(0, sec);
+  const whole = Math.floor(clamped);
+  const frac = clamped - whole;
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const base = [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+  return frac >= 0.05 ? `${base}.${Math.round(frac * 10)}` : base;
+}
+
+function parseTimestampInput(raw: string, fallback: number): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    return Number(trimmed);
+  }
+  const parts = trimmed.split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return fallback;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return fallback;
+}
+
 function fmtSize(bytes: number): string {
   if (!bytes) return '0 MB';
   const gb = bytes / 1024 ** 3;
   if (gb >= 1) return `${gb.toFixed(2)} GB`;
   return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
+
+function clipTrimmedDuration(c: ClipMetadata): number {
+  return Math.max(0, c.trimEnd - c.trimStart);
+}
+
+function isClipTrimmed(c: ClipMetadata): boolean {
+  return c.trimStart > 0.05 || c.trimEnd < c.durationSec - 0.05;
 }
 
 function setStatusChip(el: HTMLElement, text: string, tone: 'ok' | 'warn'): void {
@@ -137,6 +197,41 @@ function updateEnvironmentBadges(): void {
   window.addEventListener('offline', updateNet);
 }
 
+async function acquireWakeLock(): Promise<void> {
+  if (!('wakeLock' in navigator) || wakeLockSentinel) return;
+  try {
+    wakeLockSentinel = await navigator.wakeLock.request('screen');
+    wakeBadge.style.display = 'inline-flex';
+    wakeLockSentinel.addEventListener('release', () => {
+      wakeLockSentinel = null;
+      wakeBadge.style.display = 'none';
+    });
+  } catch {
+    wakeBadge.style.display = 'none';
+  }
+}
+
+async function releaseWakeLock(): Promise<void> {
+  if (!wakeLockSentinel) {
+    wakeBadge.style.display = 'none';
+    return;
+  }
+  try {
+    await wakeLockSentinel.release();
+  } catch {
+    // Ignore if already released
+  } finally {
+    wakeLockSentinel = null;
+    wakeBadge.style.display = 'none';
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && isBusy) {
+    void acquireWakeLock();
+  }
+});
+
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   deferredInstallPrompt = e as BeforeInstallPromptEvent;
@@ -151,10 +246,7 @@ installAppBtn.addEventListener('click', async () => {
   installAppBtn.style.display = 'none';
 });
 
-function setupSegmented<T extends string>(
-  container: HTMLElement,
-  onChange: (value: T) => void,
-): void {
+function setupSegmented<T extends string>(container: HTMLElement, onChange: (value: T) => void): void {
   container.addEventListener('click', (e) => {
     if (isBusy) return;
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.seg-btn');
@@ -170,27 +262,99 @@ function setupSegmented<T extends string>(
 }
 
 function setSegmentedDisabled(disabled: boolean): void {
-  [modeSegmented, containerSegmented, resSegmented].forEach((group) => {
+  [modeSegmented, containerSegmented, resSegmented, qualitySegmented].forEach((group) => {
     group.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
       b.disabled = disabled;
     });
   });
 }
 
-async function appendFiles(files: File[], position: 'intro' | 'append' | 'outro'): Promise<void> {
-  if (!files.length) return;
+async function refreshPinnedBar(): Promise<void> {
+  pinnedSummary = await getPinnedSummary();
+  const hasAny = Boolean(pinnedSummary.intro || pinnedSummary.outro);
+  pinnedBar.style.display = hasAny ? 'flex' : 'none';
+  pinnedPills.innerHTML = '';
+
+  (['intro', 'outro'] as const).forEach((slot) => {
+    const name = pinnedSummary[slot];
+    if (!name) return;
+    const pill = document.createElement('span');
+    pill.className = 'pinned-pill';
+
+    const role = document.createElement('span');
+    role.className = 'pinned-pill-role';
+    role.textContent = slot === 'intro' ? 'Intro' : 'Outro';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'pinned-pill-name';
+    nameEl.textContent = name;
+    nameEl.title = name;
+
+    const clearOne = document.createElement('button');
+    clearOne.type = 'button';
+    clearOne.className = 'pinned-clear';
+    clearOne.title = `Clear default ${slot}`;
+    clearOne.setAttribute('aria-label', `Clear default ${slot}`);
+    clearOne.textContent = '×';
+    clearOne.disabled = isBusy;
+    clearOne.addEventListener('click', async () => {
+      if (isBusy) return;
+      await clearPinnedSlot(slot);
+      await refreshPinnedBar();
+    });
+
+    pill.append(role, nameEl, clearOne);
+    pinnedPills.appendChild(pill);
+  });
+
+  applyPinnedBtn.disabled = isBusy || !hasAny;
+}
+
+async function pinClip(slot: PinnedSlot, clip: ClipMetadata): Promise<void> {
+  try {
+    await savePinnedSlot(slot, clip);
+    await refreshPinnedBar();
+    renderQueue();
+  } catch (err) {
+    alert(err instanceof Error ? err.message : String(err));
+  }
+}
+
+applyPinnedBtn.addEventListener('click', async () => {
+  if (isBusy) return;
+  try {
+    const introLoaded = await loadPinnedSlot('intro');
+    if (introLoaded) {
+      const id = `pinned-intro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const clip = await probeVideoFile(introLoaded.file, id, introLoaded.fileHandle);
+      clips = [clip, ...clips];
+    }
+    const outroLoaded = await loadPinnedSlot('outro');
+    if (outroLoaded) {
+      const id = `pinned-outro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const clip = await probeVideoFile(outroLoaded.file, id, outroLoaded.fileHandle);
+      clips = [...clips, clip];
+    }
+    recomputeAndRender();
+  } catch (err) {
+    alert(`Could not load saved default: ${err instanceof Error ? err.message : String(err)}`);
+  }
+});
+
+async function appendPendingFiles(items: PendingInputFile[], position: 'intro' | 'append' | 'outro'): Promise<void> {
+  if (!items.length) return;
   const probed: ClipMetadata[] = [];
   const failures: string[] = [];
 
   compatBanner.className = 'callout';
-  compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Inspecting headers for ${files.length} file(s)…</div>`;
+  compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Inspecting headers for ${items.length} file(s)…</div>`;
 
-  for (const file of files) {
+  for (const item of items) {
     try {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      probed.push(await probeVideoFile(file, id));
+      probed.push(await probeVideoFile(item.file, id, item.fileHandle));
     } catch (err) {
-      failures.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+      failures.push(`${item.file.name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -204,6 +368,51 @@ async function appendFiles(files: File[], position: 'intro' | 'append' | 'outro'
     clips = [...clips, ...probed];
   }
   recomputeAndRender();
+}
+
+function estimateOutputBytes(): { bytes: number; label: string } {
+  const willReencode =
+    selectedMode === 'reencode' || (selectedMode === 'auto' && Boolean(compat && !compat.canPacketCopy));
+
+  if (!willReencode) {
+    const bytes = clips.reduce((acc, c) => {
+      const ratio = c.durationSec > 0 ? clipTrimmedDuration(c) / c.durationSec : 1;
+      return acc + c.sizeBytes * Math.min(1, Math.max(0, ratio));
+    }, 0);
+    return { bytes, label: `~${fmtSize(bytes)} (Lossless)` };
+  }
+
+  const refHeight =
+    selectedResolution === '4k'
+      ? 2160
+      : selectedResolution === '1080p'
+        ? 1080
+        : selectedResolution === '720p'
+          ? 720
+          : (clips[compat?.referenceIndex ?? 0]?.height ?? 1080);
+
+  const tier = refHeight >= 1800 ? '4k' : refHeight >= 900 ? '1080p' : '720p';
+  const mbpsTable: Record<'4k' | '1080p' | '720p', Record<QualityPreset, number>> = {
+    '4k': { compact: 12, balanced: 20, high: 35 },
+    '1080p': { compact: 3.5, balanced: 6, high: 10 },
+    '720p': { compact: 2, balanced: 3.5, high: 5.5 },
+  };
+
+  const totalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
+  const audioMbps = clips.some((c) => c.hasAudio) ? 0.16 : 0;
+  const totalMbps = mbpsTable[tier][selectedQuality] + audioMbps;
+  const bytes = totalDur * totalMbps * 125_000;
+  const qualityName = selectedQuality.charAt(0).toUpperCase() + selectedQuality.slice(1);
+  return { bytes, label: `~${fmtSize(bytes)} (${qualityName})` };
+}
+
+function updateEstimateUI(): void {
+  if (clips.length < 2) {
+    estimateRow.style.display = 'none';
+    return;
+  }
+  estimateRow.style.display = 'flex';
+  estimateVal.textContent = estimateOutputBytes().label;
 }
 
 function recomputeAndRender(): void {
@@ -224,12 +433,14 @@ function moveClip(index: number, delta: number): void {
 
 function removeClip(index: number): void {
   if (isBusy) return;
+  const removed = clips[index];
+  if (removed) openTrimIds.delete(removed.id);
   clips = clips.filter((_, i) => i !== index);
   recomputeAndRender();
 }
 
 function renderQueue(): void {
-  const totalDur = clips.reduce((acc, c) => acc + c.durationSec, 0);
+  const totalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
   const totalSize = clips.reduce((acc, c) => acc + c.sizeBytes, 0);
 
   $<HTMLSpanElement>('statCount').textContent = String(clips.length);
@@ -241,7 +452,9 @@ function renderQueue(): void {
   addIntroBtn.disabled = isBusy;
   addVideosBtn.disabled = isBusy;
   addOutroBtn.disabled = isBusy;
+  applyPinnedBtn.disabled = isBusy || (!pinnedSummary.intro && !pinnedSummary.outro);
   setSegmentedDisabled(isBusy);
+  updateEstimateUI();
 
   if (clips.length < 2) {
     compatBanner.className = 'callout';
@@ -304,6 +517,9 @@ function renderQueue(): void {
       recomputeAndRender();
     });
 
+    const trimmed = isClipTrimmed(c);
+    const trimmedDur = clipTrimmedDuration(c);
+
     let tags = '';
     if (clips.length >= 3 && i === 0 && i !== refIdx) {
       tags += '<span class="tag tag-intro">Intro</span>';
@@ -314,12 +530,33 @@ function renderQueue(): void {
     if (clips.length >= 3 && i === clips.length - 1 && i !== refIdx) {
       tags += '<span class="tag tag-outro">Outro</span>';
     }
+    if (trimmed) {
+      tags += '<span class="tag tag-diff">Trimmed</span>';
+    }
     if (mismatched.has(i)) {
       tags += '<span class="tag tag-diff">Differs</span>';
     }
 
-    const audioTxt = c.hasAudio ? `${(c.audioCodec ?? 'audio').toUpperCase()} ${c.sampleRate ? `${Math.round(c.sampleRate / 100) / 10} kHz` : ''}` : 'Silent';
+    const audioTxt = c.hasAudio
+      ? `${(c.audioCodec ?? 'audio').toUpperCase()} ${c.sampleRate ? `${Math.round(c.sampleRate / 100) / 10} kHz` : ''}`
+      : 'Silent';
     const codecTxt = (c.videoCodec ?? '?').toUpperCase();
+    const durSpec = trimmed
+      ? `${fmtDuration(trimmedDur)} / ${fmtDuration(c.durationSec)}`
+      : fmtDuration(c.durationSec);
+
+    const canPinIntro = i === 0;
+    const canPinOutro = i === clips.length - 1 && clips.length >= 2;
+    const isPinnedIntro = canPinIntro && pinnedSummary.intro === c.name;
+    const isPinnedOutro = canPinOutro && pinnedSummary.outro === c.name;
+
+    const pinButtonHtml = canPinIntro
+      ? `<button type="button" class="row-icon-btn pin-btn ${isPinnedIntro ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Save as default Intro" aria-label="Save as default Intro">${ICONS.pin}</button>`
+      : canPinOutro
+        ? `<button type="button" class="row-icon-btn pin-btn ${isPinnedOutro ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Save as default Outro" aria-label="Save as default Outro">${ICONS.pin}</button>`
+        : '';
+
+    const trimOpen = openTrimIds.has(c.id);
 
     row.innerHTML = `
       <div class="row-leading" title="Drag to reorder">
@@ -332,7 +569,7 @@ function renderQueue(): void {
           ${tags}
         </div>
         <div class="clip-specs">
-          <span>${fmtDuration(c.durationSec)}</span>
+          <span>${durSpec}</span>
           <span>${c.width ?? '?'}×${c.height ?? '?'}</span>
           <span>${codecTxt}${c.fps ? ` · ${c.fps} fps` : ''}</span>
           <span>${audioTxt}</span>
@@ -340,6 +577,8 @@ function renderQueue(): void {
         </div>
       </div>
       <div class="row-controls">
+        ${pinButtonHtml}
+        <button type="button" class="row-icon-btn trim-btn ${trimOpen || trimmed ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim start / end" aria-label="Trim start and end">${ICONS.scissors}</button>
         <button type="button" class="row-icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move up" aria-label="Move up">${ICONS.up}</button>
         <button type="button" class="row-icon-btn down-btn" ${i === clips.length - 1 || isBusy ? 'disabled' : ''} title="Move down" aria-label="Move down">${ICONS.down}</button>
         <button type="button" class="row-icon-btn remove rm-btn" ${isBusy ? 'disabled' : ''} title="Remove" aria-label="Remove">${ICONS.close}</button>
@@ -349,50 +588,156 @@ function renderQueue(): void {
     const nameEl = row.querySelector('.clip-name') as HTMLElement;
     nameEl.textContent = c.name;
     nameEl.title = c.name;
+
+    if (canPinIntro) {
+      row.querySelector('.pin-btn')?.addEventListener('click', () => {
+        void pinClip('intro', c);
+      });
+    } else if (canPinOutro) {
+      row.querySelector('.pin-btn')?.addEventListener('click', () => {
+        void pinClip('outro', c);
+      });
+    }
+
+    row.querySelector('.trim-btn')?.addEventListener('click', () => {
+      if (isBusy) return;
+      if (openTrimIds.has(c.id)) {
+        openTrimIds.delete(c.id);
+      } else {
+        openTrimIds.add(c.id);
+      }
+      renderQueue();
+    });
+
     row.querySelector('.up-btn')?.addEventListener('click', () => moveClip(i, -1));
     row.querySelector('.down-btn')?.addEventListener('click', () => moveClip(i, 1));
     row.querySelector('.rm-btn')?.addEventListener('click', () => removeClip(i));
+
+    if (trimOpen) {
+      const drawer = document.createElement('div');
+      drawer.className = 'trim-drawer';
+      drawer.innerHTML = `
+        <label class="trim-field">
+          <span>Start</span>
+          <input type="text" class="trim-input trim-start-input" value="${fmtTimestampInput(c.trimStart)}" ${isBusy ? 'disabled' : ''} />
+        </label>
+        <label class="trim-field">
+          <span>End</span>
+          <input type="text" class="trim-input trim-end-input" value="${fmtTimestampInput(c.trimEnd)}" ${isBusy ? 'disabled' : ''} />
+        </label>
+        <span class="trim-summary">Keeping ${fmtDuration(trimmedDur)} of ${fmtDuration(c.durationSec)}</span>
+        <button type="button" class="trim-reset-btn" ${isBusy || !trimmed ? 'disabled' : ''}>Reset</button>
+      `;
+
+      const startInput = drawer.querySelector('.trim-start-input') as HTMLInputElement;
+      const endInput = drawer.querySelector('.trim-end-input') as HTMLInputElement;
+      const resetBtn = drawer.querySelector('.trim-reset-btn') as HTMLButtonElement;
+
+      const commitTrim = () => {
+        const nextStart = Math.min(
+          Math.max(0, parseTimestampInput(startInput.value, c.trimStart)),
+          Math.max(0, c.durationSec - 0.1),
+        );
+        const nextEnd = Math.min(
+          c.durationSec,
+          Math.max(nextStart + 0.1, parseTimestampInput(endInput.value, c.trimEnd)),
+        );
+        c.trimStart = nextStart;
+        c.trimEnd = nextEnd;
+        recomputeAndRender();
+      };
+
+      [startInput, endInput].forEach((input) => {
+        input.addEventListener('change', commitTrim);
+        input.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            commitTrim();
+          }
+        });
+      });
+
+      resetBtn.addEventListener('click', () => {
+        c.trimStart = 0;
+        c.trimEnd = c.durationSec;
+        recomputeAndRender();
+      });
+
+      row.appendChild(drawer);
+    }
 
     queueList.appendChild(row);
   });
 }
 
 function updateModeDescription(): void {
+  const showReencodeControls =
+    selectedMode === 'reencode' || (selectedMode === 'auto' && Boolean(compat && !compat.canPacketCopy));
+
   if (selectedMode === 'auto') {
     modeDesc.textContent =
       'Performs instant lossless packet copy when clips match, or hardware WebCodecs re-encoding when formats differ.';
-    reencodeOptions.style.display = compat && !compat.canPacketCopy ? 'flex' : 'none';
   } else if (selectedMode === 'copy') {
     modeDesc.textContent =
       'Zero re-encoding. Fastest possible merge; requires identical codecs, dimensions, and audio settings.';
-    reencodeOptions.style.display = 'none';
   } else {
-    modeDesc.textContent =
-      'Decodes and re-encodes every clip into a unified stream at the chosen resolution.';
-    reencodeOptions.style.display = 'flex';
+    modeDesc.textContent = 'Decodes and re-encodes every clip into a unified stream at the chosen resolution.';
   }
+
+  reencodeOptions.style.display = showReencodeControls ? 'flex' : 'none';
+  qualityOptions.style.display = showReencodeControls ? 'flex' : 'none';
+  updateEstimateUI();
 }
 
-function openPicker(position: 'intro' | 'append' | 'outro'): void {
+async function openPicker(position: 'intro' | 'append' | 'outro'): Promise<void> {
   if (isBusy) return;
   pendingInsertMode = position;
+
+  if (typeof window.showOpenFilePicker === 'function') {
+    try {
+      const handles = await window.showOpenFilePicker({
+        multiple: true,
+        types: [
+          {
+            description: 'Video Files',
+            accept: {
+              'video/*': ['.mp4', '.mkv', '.mov', '.webm', '.m4v'],
+            },
+          },
+        ],
+      });
+      const items: PendingInputFile[] = [];
+      for (const fileHandle of handles) {
+        items.push({ file: await fileHandle.getFile(), fileHandle });
+      }
+      await appendPendingFiles(items, position);
+      return;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      // Fall back to classic <input type="file">
+    }
+  }
+
   fileInput.value = '';
   fileInput.click();
 }
 
-addIntroBtn.addEventListener('click', () => openPicker('intro'));
-addVideosBtn.addEventListener('click', () => openPicker('append'));
-addOutroBtn.addEventListener('click', () => openPicker('outro'));
+addIntroBtn.addEventListener('click', () => void openPicker('intro'));
+addVideosBtn.addEventListener('click', () => void openPicker('append'));
+addOutroBtn.addEventListener('click', () => void openPicker('outro'));
 
 fileInput.addEventListener('change', async () => {
-  const files = Array.from(fileInput.files ?? []);
-  await appendFiles(files, pendingInsertMode);
+  const items = Array.from(fileInput.files ?? []).map((file) => ({ file }));
+  await appendPendingFiles(items, pendingInsertMode);
 });
 
 clearBtn.addEventListener('click', () => {
   if (isBusy) return;
   clips = [];
   compat = null;
+  openTrimIds.clear();
   updateModeDescription();
   renderQueue();
 });
@@ -422,10 +767,10 @@ window.addEventListener('drop', async (e) => {
   fileDragDepth = 0;
   dropOverlay.classList.remove('visible');
   if (dragStartIndex !== null || isBusy) return;
-  const dropped = Array.from(e.dataTransfer?.files ?? []);
+  const dropped = Array.from(e.dataTransfer?.files ?? []).map((file) => ({ file }));
   if (dropped.length) {
     e.preventDefault();
-    await appendFiles(dropped, 'append');
+    await appendPendingFiles(dropped, 'append');
   }
 });
 
@@ -439,6 +784,64 @@ function updateProgressUI(p: MixProgress): void {
   jobEtaLabel.textContent = p.etaSec !== null ? fmtDuration(p.etaSec) : '--';
 }
 
+function finishSuccessUI(usedMode: 'copy' | 'reencode', fileName: string, blob?: Blob): void {
+  cancelBtn.style.display = 'none';
+  jobStatusLabel.textContent = `Completed · ${usedMode === 'copy' ? 'Lossless' : 'Re-encoded'}`;
+
+  if (blob) {
+    fallbackDownloadUrl = URL.createObjectURL(blob);
+    downloadFallbackBtn.href = fallbackDownloadUrl;
+    downloadFallbackBtn.download = fileName;
+    downloadFallbackBtn.style.display = 'inline-flex';
+    downloadFallbackBtn.click();
+  }
+}
+
+function runMixInWorker(
+  saveHandle: FileSystemFileHandle | null,
+  suggestedFileName: string,
+): Promise<{ usedMode: 'copy' | 'reencode'; fileName: string; blob?: Blob }> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+    activeWorker = worker;
+
+    worker.addEventListener('message', (event: MessageEvent<WorkerOutboundMessage>) => {
+      const msg = event.data;
+      if (msg.type === 'progress') {
+        updateProgressUI(msg.progress);
+      } else if (msg.type === 'done') {
+        const blob = msg.buffer ? new Blob([msg.buffer], { type: msg.mimeType ?? 'video/mp4' }) : undefined;
+        resolve({ usedMode: msg.usedMode, fileName: msg.fileName, blob });
+      } else if (msg.type === 'cancelled') {
+        reject(new DOMException('Cancelled', 'AbortError'));
+      } else if (msg.type === 'error') {
+        reject(new Error(msg.message));
+      }
+    });
+
+    worker.addEventListener('error', (err) => {
+      reject(new Error(err.message || 'Worker execution failed'));
+    });
+
+    const payload: WorkerStartMessage = {
+      type: 'start',
+      clips,
+      mode: selectedMode,
+      container: selectedContainer,
+      targetResolution: selectedResolution,
+      quality: selectedQuality,
+      suggestedFileName,
+      saveHandle,
+    };
+
+    try {
+      worker.postMessage(payload);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 mixBtn.addEventListener('click', async () => {
   if (clips.length < 2 || isBusy) return;
 
@@ -446,10 +849,10 @@ mixBtn.addEventListener('click', async () => {
   const baseName = ref.name.replace(/\.[^.]+$/, '');
   const suggestedFileName = `${baseName}_mixed.${selectedContainer}`;
 
-  let writableStream: FileSystemWritableFileStream | null = null;
+  let saveHandle: FileSystemFileHandle | null = null;
   if (typeof window.showSaveFilePicker === 'function') {
     try {
-      const handle = await window.showSaveFilePicker({
+      saveHandle = await window.showSaveFilePicker({
         suggestedName: suggestedFileName,
         types: [
           selectedContainer === 'mkv'
@@ -457,7 +860,6 @@ mixBtn.addEventListener('click', async () => {
             : { description: 'MP4 Video', accept: { 'video/mp4': ['.mp4'] } },
         ],
       });
-      writableStream = await handle.createWritable();
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
@@ -472,8 +874,8 @@ mixBtn.addEventListener('click', async () => {
   }
 
   isBusy = true;
-  activeAbort = new AbortController();
   renderQueue();
+  await acquireWakeLock();
 
   progressBox.classList.add('active');
   jobStatusLabel.textContent = 'Mixing…';
@@ -483,26 +885,30 @@ mixBtn.addEventListener('click', async () => {
   cancelBtn.disabled = false;
 
   try {
-    const result = await mixVideos({
-      clips,
-      mode: selectedMode,
-      container: selectedContainer,
-      targetResolution: selectedResolution,
-      suggestedFileName,
-      writableStream,
-      signal: activeAbort.signal,
-      onProgress: updateProgressUI,
-    });
-
-    cancelBtn.style.display = 'none';
-    jobStatusLabel.textContent = `Completed · ${result.usedMode === 'copy' ? 'Lossless' : 'Re-encoded'}`;
-
-    if (result.blob) {
-      fallbackDownloadUrl = URL.createObjectURL(result.blob);
-      downloadFallbackBtn.href = fallbackDownloadUrl;
-      downloadFallbackBtn.download = result.fileName;
-      downloadFallbackBtn.style.display = 'inline-flex';
-      downloadFallbackBtn.click();
+    try {
+      const workerResult = await runMixInWorker(saveHandle, suggestedFileName);
+      finishSuccessUI(workerResult.usedMode, workerResult.fileName, workerResult.blob);
+    } catch (workerErr) {
+      if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
+        throw workerErr;
+      }
+      // Fallback to main thread if Worker or worker-side createWritable is restricted
+      activeWorker?.terminate();
+      activeWorker = null;
+      activeAbort = new AbortController();
+      const writableStream = saveHandle ? await saveHandle.createWritable() : null;
+      const result = await mixVideos({
+        clips,
+        mode: selectedMode,
+        container: selectedContainer,
+        targetResolution: selectedResolution,
+        quality: selectedQuality,
+        suggestedFileName,
+        writableStream,
+        signal: activeAbort.signal,
+        onProgress: updateProgressUI,
+      });
+      finishSuccessUI(result.usedMode, result.fileName, result.blob);
     }
   } catch (err) {
     cancelBtn.style.display = 'none';
@@ -515,16 +921,21 @@ mixBtn.addEventListener('click', async () => {
       jobError.textContent = err instanceof Error ? err.message : String(err);
     }
   } finally {
-    isBusy = false;
+    activeWorker?.terminate();
+    activeWorker = null;
     activeAbort = null;
+    isBusy = false;
+    await releaseWakeLock();
     renderQueue();
   }
 });
 
 cancelBtn.addEventListener('click', () => {
-  if (!activeAbort) return;
   cancelBtn.disabled = true;
-  activeAbort.abort();
+  if (activeWorker) {
+    activeWorker.postMessage({ type: 'cancel' });
+  }
+  activeAbort?.abort();
 });
 
 setupSegmented<MixMode>(modeSegmented, (val) => {
@@ -536,9 +947,15 @@ setupSegmented<OutputContainer>(containerSegmented, (val) => {
 });
 setupSegmented<TargetResolution>(resSegmented, (val) => {
   selectedResolution = val;
+  updateEstimateUI();
+});
+setupSegmented<QualityPreset>(qualitySegmented, (val) => {
+  selectedQuality = val;
+  updateEstimateUI();
 });
 
 initTheme();
 updateEnvironmentBadges();
 updateModeDescription();
 renderQueue();
+void refreshPinnedBar();

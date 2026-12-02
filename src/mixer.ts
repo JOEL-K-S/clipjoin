@@ -13,6 +13,8 @@ import {
   Mp4OutputFormat,
   Output,
   QUALITY_HIGH,
+  QUALITY_LOW,
+  QUALITY_MEDIUM,
   StreamTarget,
   VideoSample,
   VideoSampleSink,
@@ -20,6 +22,7 @@ import {
   getFirstEncodableAudioCodec,
   getFirstEncodableVideoCodec,
   type AudioCodec,
+  type Quality,
   type StreamTargetChunk,
   type VideoCodec,
 } from 'mediabunny';
@@ -30,6 +33,7 @@ import type {
   MixProgress,
   MixResult,
   OutputContainer,
+  QualityPreset,
   TargetResolution,
 } from './types';
 
@@ -38,6 +42,7 @@ export interface MixOptions {
   mode: MixMode;
   container: OutputContainer;
   targetResolution: TargetResolution;
+  quality: QualityPreset;
   suggestedFileName: string;
   writableStream?: FileSystemWritableFileStream | null;
   signal?: AbortSignal;
@@ -47,6 +52,12 @@ export interface MixOptions {
 function makeEven(n: number): number {
   const rounded = Math.round(n);
   return rounded % 2 === 0 ? rounded : rounded + 1;
+}
+
+function resolveQuality(preset: QualityPreset): Quality {
+  if (preset === 'compact') return QUALITY_LOW;
+  if (preset === 'balanced') return QUALITY_MEDIUM;
+  return QUALITY_HIGH;
 }
 
 function resolveTargetResolution(
@@ -64,27 +75,75 @@ function resolveTargetResolution(
   };
 }
 
+function effectiveClipDuration(clip: ClipMetadata): number {
+  const start = Math.max(0, clip.trimStart || 0);
+  const end = Math.min(clip.durationSec, clip.trimEnd > 0 ? clip.trimEnd : clip.durationSec);
+  return Math.max(0.05, end - start);
+}
+
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw new DOMException('Mixing cancelled by user.', 'AbortError');
   }
 }
 
-async function resampleAudioSample(
+/**
+ * Pure-TypeScript worker-safe PCM audio resampler and channel mixer (f32 interleaved).
+ */
+function resampleAudioSample(
   sample: AudioSample,
   targetSampleRate: number,
   targetChannels: number,
   timestamp: number,
-): Promise<AudioSample[]> {
-  const buf = sample.toAudioBuffer();
-  const outLength = Math.max(1, Math.round((buf.length / buf.sampleRate) * targetSampleRate));
-  const offline = new OfflineAudioContext(targetChannels, outLength, targetSampleRate);
-  const src = offline.createBufferSource();
-  src.buffer = buf;
-  src.connect(offline.destination);
-  src.start(0);
-  const rendered = await offline.startRendering();
-  return AudioSample.fromAudioBuffer(rendered, timestamp);
+): AudioSample {
+  const srcRate = sample.sampleRate;
+  const srcChannels = sample.numberOfChannels;
+  const srcFrames = sample.numberOfFrames;
+  const srcBytes = sample.allocationSize({ planeIndex: 0, format: 'f32' });
+  const srcBuffer = new Float32Array(srcBytes / 4);
+  sample.copyTo(srcBuffer, { planeIndex: 0, format: 'f32' });
+
+  const dstFrames = Math.max(1, Math.round((srcFrames / srcRate) * targetSampleRate));
+  const dstBuffer = new Float32Array(dstFrames * targetChannels);
+  const ratio = srcFrames / dstFrames;
+
+  for (let i = 0; i < dstFrames; i++) {
+    const srcPos = i * ratio;
+    const idx0 = Math.min(srcFrames - 1, Math.floor(srcPos));
+    const idx1 = Math.min(srcFrames - 1, idx0 + 1);
+    const frac = srcPos - idx0;
+
+    for (let ch = 0; ch < targetChannels; ch++) {
+      let s0: number;
+      let s1: number;
+      if (srcChannels === 1) {
+        s0 = srcBuffer[idx0];
+        s1 = srcBuffer[idx1];
+      } else if (targetChannels === 1) {
+        let sum0 = 0;
+        let sum1 = 0;
+        for (let sc = 0; sc < srcChannels; sc++) {
+          sum0 += srcBuffer[idx0 * srcChannels + sc];
+          sum1 += srcBuffer[idx1 * srcChannels + sc];
+        }
+        s0 = sum0 / srcChannels;
+        s1 = sum1 / srcChannels;
+      } else {
+        const sc = Math.min(ch, srcChannels - 1);
+        s0 = srcBuffer[idx0 * srcChannels + sc];
+        s1 = srcBuffer[idx1 * srcChannels + sc];
+      }
+      dstBuffer[i * targetChannels + ch] = s0 + (s1 - s0) * frac;
+    }
+  }
+
+  return new AudioSample({
+    data: dstBuffer,
+    format: 'f32',
+    numberOfChannels: targetChannels,
+    sampleRate: targetSampleRate,
+    timestamp,
+  });
 }
 
 function createSilentSamples(
@@ -103,7 +162,7 @@ function createSilentSamples(
     samples.push(
       new AudioSample({
         data,
-        format: 'f32-planar',
+        format: 'f32',
         numberOfChannels: channels,
         sampleRate,
         timestamp: startTimestamp + offset,
@@ -120,6 +179,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     mode,
     container,
     targetResolution,
+    quality,
     suggestedFileName,
     writableStream,
     signal,
@@ -132,8 +192,8 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
 
   const startMs = performance.now();
   const totalDuration = Math.max(
-    0.01,
-    clips.reduce((sum, c) => sum + c.durationSec, 0),
+    0.05,
+    clips.reduce((sum, c) => sum + effectiveClipDuration(c), 0),
   );
   let bytesWritten = 0;
 
@@ -170,7 +230,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     });
   };
 
-  emitProgress('preparing', 0, 'Initializing output container...', 0);
+  emitProgress('preparing', 0, 'Initializing output container…', 0);
 
   const target = writableStream
     ? new StreamTarget(writableStream as unknown as WritableStream<StreamTargetChunk>, {
@@ -200,6 +260,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         clips,
         compat.referenceIndex,
         targetResolution,
+        quality,
         container,
         output,
         totalDuration,
@@ -209,11 +270,11 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     }
 
     throwIfAborted(signal);
-    emitProgress('finalizing', 99, 'Finalizing container headers...', totalDuration);
+    emitProgress('finalizing', 99, 'Finalizing container headers…', totalDuration);
     await output.finalize();
 
     const elapsedSec = (performance.now() - startMs) / 1000;
-    emitProgress('done', 100, 'Completed!', totalDuration);
+    emitProgress('done', 100, 'Completed', totalDuration);
 
     let blob: Blob | undefined;
     if (target instanceof BufferTarget && target.buffer) {
@@ -256,7 +317,6 @@ async function runPacketCopy(
   signal: AbortSignal | undefined,
   report: (pct: number, stage: string, processedSec: number) => void,
 ): Promise<void> {
-  // Inspect first clip to configure output tracks
   const headInput = new Input({
     formats: ALL_FORMATS,
     source: new BlobSource(clips[0].file),
@@ -313,6 +373,10 @@ async function runPacketCopy(
   for (let i = 0; i < clips.length; i++) {
     throwIfAborted(signal);
     const clip = clips[i];
+    const trimStart = Math.max(0, clip.trimStart || 0);
+    const trimEnd = Math.min(clip.durationSec, clip.trimEnd > 0 ? clip.trimEnd : clip.durationSec);
+    const clipEffDur = effectiveClipDuration(clip);
+
     const input = new Input({
       formats: ALL_FORMATS,
       source: new BlobSource(clip.file),
@@ -324,13 +388,26 @@ async function runPacketCopy(
       if (!vTrack) throw new Error(`Missing video track in ${clip.name}`);
 
       const vSink = new EncodedPacketSink(vTrack);
-      const firstKey = await vSink.getFirstKeyPacket({ verifyKeyPackets: true });
-      const vBaseTs = firstKey ? firstKey.timestamp : await vTrack.getFirstTimestamp();
+      const vFirstTs = await vTrack.getFirstTimestamp();
+      const targetStartAbs = vFirstTs + trimStart;
+      const targetEndAbs = vFirstTs + trimEnd;
+
+      const startKey =
+        trimStart > 0.05
+          ? (await vSink.getKeyPacket(targetStartAbs, { verifyKeyPackets: true })) ??
+            (await vSink.getFirstKeyPacket({ verifyKeyPackets: true }))
+          : await vSink.getFirstKeyPacket({ verifyKeyPackets: true });
+
+      const vBaseTs = startKey ? startKey.timestamp : vFirstTs;
       const vClipStart = Math.max(clipOffset, maxVideoEnd);
+      const actualStartRel = Math.max(0, vBaseTs - vFirstTs);
 
       const pumpVideo = async () => {
-        for await (const pkt of vSink.packets(firstKey ?? undefined)) {
+        for await (const pkt of vSink.packets(startKey ?? undefined)) {
           throwIfAborted(signal);
+          if (pkt.timestamp > targetEndAbs + 0.001) {
+            break;
+          }
           const shiftedTs = Math.max(0, pkt.timestamp - vBaseTs + vClipStart);
           const cloned = pkt.clone({
             timestamp: shiftedTs,
@@ -358,11 +435,22 @@ async function runPacketCopy(
       const pumpAudio = async () => {
         if (!audioSource || !aTrack) return;
         const aSink = new EncodedPacketSink(aTrack);
-        const aBaseTs = await aTrack.getFirstTimestamp();
+        const aFirstTs = await aTrack.getFirstTimestamp();
+        const aStartAbs = aFirstTs + actualStartRel;
+        const aEndAbs = aFirstTs + trimEnd;
+        const aStartPkt =
+          actualStartRel > 0.05
+            ? (await aSink.getPacket(aStartAbs)) ?? (await aSink.getFirstPacket())
+            : await aSink.getFirstPacket();
+
+        const aBaseTs = aStartPkt ? aStartPkt.timestamp : aFirstTs;
         const aClipStart = Math.max(clipOffset, maxAudioEnd);
 
-        for await (const pkt of aSink.packets()) {
+        for await (const pkt of aSink.packets(aStartPkt ?? undefined)) {
           throwIfAborted(signal);
+          if (pkt.timestamp > aEndAbs + 0.001) {
+            break;
+          }
           const shiftedTs = Math.max(0, pkt.timestamp - aBaseTs + aClipStart);
           const cloned = pkt.clone({
             timestamp: shiftedTs,
@@ -377,7 +465,7 @@ async function runPacketCopy(
       };
 
       await Promise.all([pumpVideo(), pumpAudio()]);
-      clipOffset = Math.max(maxVideoEnd, maxAudioEnd, clipOffset + clip.durationSec);
+      clipOffset = Math.max(maxVideoEnd, maxAudioEnd, clipOffset + clipEffDur);
     } finally {
       input.dispose();
     }
@@ -391,6 +479,7 @@ async function runWebCodecsReencode(
   clips: ClipMetadata[],
   refIndex: number,
   targetResolution: TargetResolution,
+  qualityPreset: QualityPreset,
   container: OutputContainer,
   output: Output,
   totalDuration: number,
@@ -398,6 +487,7 @@ async function runWebCodecsReencode(
   report: (pct: number, stage: string, processedSec: number) => void,
 ): Promise<void> {
   const { width, height } = resolveTargetResolution(clips, refIndex, targetResolution);
+  const quality = resolveQuality(qualityPreset);
   const preferredVideo: VideoCodec[] =
     container === 'mkv' ? ['avc', 'hevc', 'vp9', 'av1'] : ['avc', 'hevc', 'av1'];
   const preferredAudio: AudioCodec[] = container === 'mkv' ? ['aac', 'opus'] : ['aac'];
@@ -417,7 +507,7 @@ async function runWebCodecsReencode(
 
   const videoSource = new VideoSampleSource({
     codec: videoCodec,
-    bitrate: QUALITY_HIGH,
+    quality,
     keyFrameInterval: 2,
     sizeChangeBehavior: 'contain',
   });
@@ -427,7 +517,7 @@ async function runWebCodecsReencode(
   if (anyAudio && audioCodec) {
     audioSource = new AudioSampleSource({
       codec: audioCodec,
-      bitrate: QUALITY_HIGH,
+      quality,
     });
     output.addAudioTrack(audioSource);
   }
@@ -446,6 +536,10 @@ async function runWebCodecsReencode(
   for (let i = 0; i < clips.length; i++) {
     throwIfAborted(signal);
     const clip = clips[i];
+    const trimStart = Math.max(0, clip.trimStart || 0);
+    const trimEnd = Math.min(clip.durationSec, clip.trimEnd > 0 ? clip.trimEnd : clip.durationSec);
+    const clipEffDur = effectiveClipDuration(clip);
+
     const input = new Input({
       formats: ALL_FORMATS,
       source: new BlobSource(clip.file),
@@ -457,13 +551,15 @@ async function runWebCodecsReencode(
       if (!vTrack) throw new Error(`Missing video track in ${clip.name}`);
 
       const vFirstTs = await vTrack.getFirstTimestamp();
+      const vStartAbs = vFirstTs + trimStart;
+      const vEndAbs = vFirstTs + trimEnd;
       const vClipStart = Math.max(clipOffset, maxVideoEnd);
 
       const pumpVideo = async () => {
         const vSink = new VideoSampleSink(vTrack);
-        for await (const sample of vSink.samples()) {
+        for await (const sample of vSink.samples(vStartAbs, vEndAbs)) {
           throwIfAborted(signal);
-          const shiftedTs = Math.max(0, sample.timestamp - vFirstTs + vClipStart);
+          const shiftedTs = Math.max(0, sample.timestamp - vStartAbs + vClipStart);
           const dur = sample.duration > 0 ? sample.duration : 1 / (clip.fps || 30);
 
           try {
@@ -516,7 +612,7 @@ async function runWebCodecsReencode(
 
         if (!aTrack) {
           const silents = createSilentSamples(
-            clip.durationSec,
+            clipEffDur,
             aClipStart,
             targetSampleRate,
             targetChannels,
@@ -536,10 +632,13 @@ async function runWebCodecsReencode(
         }
 
         const aFirstTs = await aTrack.getFirstTimestamp();
+        const aStartAbs = aFirstTs + trimStart;
+        const aEndAbs = aFirstTs + trimEnd;
         const aSink = new AudioSampleSink(aTrack);
-        for await (const sample of aSink.samples()) {
+
+        for await (const sample of aSink.samples(aStartAbs, aEndAbs)) {
           throwIfAborted(signal);
-          const shiftedTs = Math.max(0, sample.timestamp - aFirstTs + aClipStart);
+          const shiftedTs = Math.max(0, sample.timestamp - aStartAbs + aClipStart);
           try {
             if (
               sample.sampleRate === targetSampleRate &&
@@ -551,21 +650,19 @@ async function runWebCodecsReencode(
                 maxAudioEnd = shiftedTs + sample.duration;
               }
             } else {
-              const resampled = await resampleAudioSample(
+              const resampled = resampleAudioSample(
                 sample,
                 targetSampleRate,
                 targetChannels,
                 shiftedTs,
               );
-              for (const rs of resampled) {
-                try {
-                  await audioSource.add(rs);
-                  if (rs.timestamp + rs.duration > maxAudioEnd) {
-                    maxAudioEnd = rs.timestamp + rs.duration;
-                  }
-                } finally {
-                  rs.close();
+              try {
+                await audioSource.add(resampled);
+                if (resampled.timestamp + resampled.duration > maxAudioEnd) {
+                  maxAudioEnd = resampled.timestamp + resampled.duration;
                 }
+              } finally {
+                resampled.close();
               }
             }
           } finally {
@@ -575,7 +672,7 @@ async function runWebCodecsReencode(
       };
 
       await Promise.all([pumpVideo(), pumpAudio()]);
-      clipOffset = Math.max(maxVideoEnd, maxAudioEnd, clipOffset + clip.durationSec);
+      clipOffset = Math.max(maxVideoEnd, maxAudioEnd, clipOffset + clipEffDur);
     } finally {
       input.dispose();
     }

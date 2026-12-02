@@ -10,6 +10,13 @@ interface SaveFilePickerOptions {
   types?: SaveFilePickerAcceptType[];
 }
 
+interface OpenFilePickerOptions {
+  multiple?: boolean;
+  excludeAcceptAllOption?: boolean;
+  types?: SaveFilePickerAcceptType[];
+}
+
 interface Window {
   showSaveFilePicker?: (options?: SaveFilePickerOptions) => Promise<FileSystemFileHandle>;
+  showOpenFilePicker?: (options?: OpenFilePickerOptions) => Promise<FileSystemFileHandle[]>;
 }

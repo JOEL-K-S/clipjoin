@@ -806,3 +806,190 @@ button:disabled {
   font-size: 0.82rem;
   color: var(--text-secondary);
 }
+
+/* ---------- Pinned Default Intro / Outro Bar ---------- */
+.pinned-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-grouped);
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.pinned-info {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.pinned-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-tertiary);
+}
+
+.pinned-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.pinned-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.76rem;
+  color: var(--text-primary);
+  max-width: 240px;
+}
+
+.pinned-pill-role {
+  font-weight: 600;
+  color: var(--blue);
+}
+
+.pinned-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-clear {
+  background: none;
+  border: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  padding: 0 0.15rem;
+  font-size: 0.9rem;
+  line-height: 1;
+  border-radius: 50%;
+}
+
+.pinned-clear:hover {
+  color: var(--red);
+}
+
+.btn-compact {
+  padding: 0.38rem 0.72rem;
+  font-size: 0.78rem;
+}
+
+/* ---------- Per-Clip Inline Trim Drawer ---------- */
+.row-icon-btn.is-active {
+  color: var(--blue);
+  background: var(--blue-tint);
+}
+
+.trim-drawer {
+  grid-column: 1 / -1;
+  margin-top: 0.25rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+}
+
+.trim-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.trim-input {
+  width: 6.2rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-grouped);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.trim-input:focus {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+.trim-summary {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.trim-reset-btn {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--blue);
+  font-size: 0.76rem;
+  font-weight: 550;
+  cursor: pointer;
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+}
+
+.trim-reset-btn:hover {
+  background: var(--blue-tint);
+}
+
+/* ---------- Export Estimate & Wake Lock Pill ---------- */
+.estimate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.52rem 0.78rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-grouped);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+}
+
+.estimate-label {
+  color: var(--text-secondary);
+}
+
+.estimate-val {
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.wake-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.14rem 0.48rem;
+  border-radius: 999px;
+  background: var(--green-tint);
+  color: var(--green-text);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}

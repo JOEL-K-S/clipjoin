@@ -17,7 +17,11 @@ function toHex(bytes: AllowSharedBufferSource | undefined | null): string | null
  * Probe video headers lazily via BlobSource without loading multi-GB files into memory
  * and without decoding video frames.
  */
-export async function probeVideoFile(file: File, id: string): Promise<ClipMetadata> {
+export async function probeVideoFile(
+  file: File,
+  id: string,
+  fileHandle?: FileSystemFileHandle,
+): Promise<ClipMetadata> {
   const input = new Input({
     formats: ALL_FORMATS,
     source: new BlobSource(file),
@@ -81,12 +85,17 @@ export async function probeVideoFile(file: File, id: string): Promise<ClipMetada
         ? Math.round(packetStats.averagePacketRate * 100) / 100
         : null;
 
+    const durationSec = Math.round((duration || 0) * 1000) / 1000;
+
     return {
       id,
       file,
+      fileHandle,
       name: file.name,
       sizeBytes: file.size,
-      durationSec: Math.round((duration || 0) * 1000) / 1000,
+      durationSec,
+      trimStart: 0,
+      trimEnd: durationSec,
       formatName: format.name,
       videoCodec,
       videoCodecString,
@@ -120,7 +129,9 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
 
   let refIdx = 0;
   for (let i = 1; i < clips.length; i++) {
-    if (clips[i].durationSec > clips[refIdx].durationSec) {
+    const curDur = Math.max(0, clips[i].trimEnd - clips[i].trimStart);
+    const refDur = Math.max(0, clips[refIdx].trimEnd - clips[refIdx].trimStart);
+    if (curDur > refDur) {
       refIdx = i;
     }
   }

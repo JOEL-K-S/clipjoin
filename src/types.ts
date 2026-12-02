@@ -3,13 +3,17 @@ import type { AudioCodec, VideoCodec } from 'mediabunny';
 export type MixMode = 'auto' | 'copy' | 'reencode';
 export type OutputContainer = 'mp4' | 'mkv';
 export type TargetResolution = 'auto' | '1080p' | '720p' | '4k';
+export type QualityPreset = 'compact' | 'balanced' | 'high';
 
 export interface ClipMetadata {
   id: string;
   file: File;
+  fileHandle?: FileSystemFileHandle;
   name: string;
   sizeBytes: number;
   durationSec: number;
+  trimStart: number;
+  trimEnd: number;
   formatName: string;
   videoCodec: VideoCodec | null;
   videoCodecString: string | null;

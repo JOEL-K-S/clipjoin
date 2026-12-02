@@ -1,185 +1,224 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
-    <title>Video Mixing</title>
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-  </head>
-  <body>
-    <header class="topbar">
-      <div class="topbar-inner">
-        <div class="brand">
-          <img class="app-icon" src="/icon.svg" alt="" width="28" height="28" />
-          <div class="brand-copy">
-            <h1>Video Mixing</h1>
-            <span class="brand-sub">Local · Preview-Free</span>
-          </div>
-        </div>
 
-        <div class="status-cluster">
-          <span id="streamBadge" class="status-chip">
-            <span class="status-dot"></span>
-            <span class="status-text">Checking…</span>
-          </span>
-          <span id="netBadge" class="status-chip ok">
-            <span class="status-dot"></span>
-            <span class="status-text">Online</span>
-          </span>
-          <button id="installAppBtn" class="chip-btn" style="display: none;" title="Install as an offline desktop app">
-            <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M10 3v9.5m0 0-3.5-3.5M10 12.5l3.5-3.5M4.5 14.5v1a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-1"/>
-            </svg>
-            <span>Install</span>
-          </button>
-          <button id="themeToggleBtn" class="icon-circle-btn" type="button" aria-label="Toggle appearance" title="Toggle Light / Dark appearance">
-            <svg class="sf sun-icon" viewBox="0 0 20 20" aria-hidden="true">
-              <circle cx="10" cy="10" r="3.5"/>
-              <path d="M10 2.5v1.6M10 15.9v1.6M2.5 10h1.6M15.9 10h1.6M4.7 4.7l1.1 1.1M14.2 14.2l1.1 1.1M15.3 4.7l-1.1 1.1M5.8 14.2l-1.1 1.1"/>
-            </svg>
-            <svg class="sf moon-icon" viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M15.8 12.4A6.2 6.2 0 0 1 7.6 4.2a6.2 6.2 0 1 0 8.2 8.2Z"/>
-            </svg>
-          </button>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+  <title>Video Mixing</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+</head>
+
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img class="app-icon" src="/icon.svg" alt="" width="28" height="28" />
+        <div class="brand-copy">
+          <h1>Video Mixing</h1>
+          <span class="brand-sub">Local · Preview-Free</span>
         </div>
       </div>
-    </header>
 
-    <main class="workspace">
-      <!-- Sequence Timeline Panel -->
-      <section class="surface sequence-panel" aria-label="Video sequence">
-        <div class="panel-head">
-          <div>
-            <h2>Sequence</h2>
-            <p class="caption">Assemble clips in exact playback order. Only container headers are read.</p>
-          </div>
-          <div class="action-bar">
-            <button id="addIntroBtn" class="btn-secondary" type="button" title="Insert clip at the beginning">
-              <svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
-              <span>Intro</span>
-            </button>
-            <button id="addVideosBtn" class="btn-primary" type="button">
-              <svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
-              <span>Add Videos</span>
-            </button>
-            <button id="addOutroBtn" class="btn-secondary" type="button" title="Append clip at the end">
-              <svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
-              <span>Outro</span>
-            </button>
-            <button id="clearBtn" class="btn-ghost danger-text" type="button" disabled>Clear</button>
-          </div>
-        </div>
-
-        <input id="fileInput" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.m4v" hidden />
-
-        <div class="metrics-strip">
-          <div class="metric">
-            <span class="metric-label">Clips</span>
-            <span class="metric-value" id="statCount">0</span>
-          </div>
-          <div class="metric-divider"></div>
-          <div class="metric">
-            <span class="metric-label">Total Duration</span>
-            <span class="metric-value" id="statDuration">00:00:00</span>
-          </div>
-          <div class="metric-divider"></div>
-          <div class="metric">
-            <span class="metric-label">Input Size</span>
-            <span class="metric-value" id="statSize">0 MB</span>
-          </div>
-        </div>
-
-        <div id="compatBanner" class="callout">
-          <svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true">
-            <circle cx="10" cy="10" r="7.5"/>
-            <path d="M10 9v4.5M10 6.5v.2"/>
-          </svg>
-          <div class="callout-body">
-            Add at least two videos—such as an <strong>Intro</strong>, your <strong>Main</strong> video, and an <strong>Outro</strong>—to inspect compatibility.
-          </div>
-        </div>
-
-        <div class="queue" id="queueList"></div>
-      </section>
-
-      <!-- Inspector Sidebar -->
-      <aside class="surface inspector-panel" aria-label="Export settings">
-        <div class="panel-head compact">
-          <h2>Export</h2>
-        </div>
-
-        <div class="control-group">
-          <span class="control-label">Mixing Mode</span>
-          <div class="segmented" id="modeSegmented" role="radiogroup" aria-label="Mixing Mode">
-            <button type="button" class="seg-btn is-active" data-value="auto" aria-checked="true">Auto</button>
-            <button type="button" class="seg-btn" data-value="copy" aria-checked="false">Lossless</button>
-            <button type="button" class="seg-btn" data-value="reencode" aria-checked="false">Re-encode</button>
-          </div>
-          <p id="modeDesc" class="control-hint"></p>
-        </div>
-
-        <div class="control-group">
-          <span class="control-label">Container</span>
-          <div class="segmented two-up" id="containerSegmented" role="radiogroup" aria-label="Container">
-            <button type="button" class="seg-btn is-active" data-value="mp4" aria-checked="true">MP4</button>
-            <button type="button" class="seg-btn" data-value="mkv" aria-checked="false">MKV</button>
-          </div>
-        </div>
-
-        <div class="control-group" id="reencodeOptions" style="display: none;">
-          <span class="control-label">Output Resolution</span>
-          <div class="segmented" id="resSegmented" role="radiogroup" aria-label="Output Resolution">
-            <button type="button" class="seg-btn is-active" data-value="auto" aria-checked="true">Auto</button>
-            <button type="button" class="seg-btn" data-value="1080p" aria-checked="false">1080p</button>
-            <button type="button" class="seg-btn" data-value="720p" aria-checked="false">720p</button>
-            <button type="button" class="seg-btn" data-value="4k" aria-checked="false">4K</button>
-          </div>
-        </div>
-
-        <button id="mixBtn" class="btn-primary btn-export" type="button" disabled>
+      <div class="status-cluster">
+        <span id="streamBadge" class="status-chip">
+          <span class="status-dot"></span>
+          <span class="status-text">Checking…</span>
+        </span>
+        <span id="netBadge" class="status-chip ok">
+          <span class="status-dot"></span>
+          <span class="status-text">Online</span>
+        </span>
+        <button id="installAppBtn" class="chip-btn" style="display: none;" title="Install as an offline desktop app">
           <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/>
+            <path
+              d="M10 3v9.5m0 0-3.5-3.5M10 12.5l3.5-3.5M4.5 14.5v1a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-1" />
           </svg>
-          <span>Mix &amp; Save Video…</span>
+          <span>Install</span>
         </button>
-
-        <div class="progress-sheet" id="progressBox">
-          <div class="progress-header">
-            <span id="jobStatusLabel" class="progress-title">Preparing…</span>
-            <span id="jobPctLabel" class="progress-pct">0%</span>
-          </div>
-          <div class="progress-track">
-            <div class="progress-fill" id="progressFill"></div>
-          </div>
-          <div id="jobStageLabel" class="progress-stage">Initializing…</div>
-          <div class="progress-grid">
-            <div><span class="pg-label">Speed</span><span id="jobSpeedLabel" class="pg-val">--</span></div>
-            <div><span class="pg-label">Elapsed</span><span id="jobTimeLabel" class="pg-val">0.0s</span></div>
-            <div><span class="pg-label">Written</span><span id="jobBytesLabel" class="pg-val">0 MB</span></div>
-            <div><span class="pg-label">Remaining</span><span id="jobEtaLabel" class="pg-val">--</span></div>
-          </div>
-          <div id="jobError" class="job-error" style="display: none;"></div>
-          <div class="progress-actions">
-            <button id="cancelBtn" class="btn-secondary danger-text" type="button" style="flex: 1; justify-content: center;">Cancel</button>
-            <a id="downloadFallbackBtn" class="btn-success" style="display: none;">Save File</a>
-          </div>
-        </div>
-      </aside>
-    </main>
-
-    <div id="dropOverlay" class="drop-overlay" aria-hidden="true">
-      <div class="drop-overlay-card">
-        <svg class="sf drop-overlay-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="3" y="5" width="18" height="14" rx="3"/>
-          <path d="M12 9v6M9 12h6"/>
-        </svg>
-        <div class="drop-overlay-title">Drop videos to add to sequence</div>
-        <div class="drop-overlay-sub">Headers are inspected locally without uploading</div>
+        <button id="themeToggleBtn" class="icon-circle-btn" type="button" aria-label="Toggle appearance"
+          title="Toggle Light / Dark appearance">
+          <svg class="sf sun-icon" viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.5" />
+            <path
+              d="M10 2.5v1.6M10 15.9v1.6M2.5 10h1.6M15.9 10h1.6M4.7 4.7l1.1 1.1M14.2 14.2l1.1 1.1M15.3 4.7l-1.1 1.1M5.8 14.2l-1.1 1.1" />
+          </svg>
+          <svg class="sf moon-icon" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M15.8 12.4A6.2 6.2 0 0 1 7.6 4.2a6.2 6.2 0 1 0 8.2 8.2Z" />
+          </svg>
+        </button>
       </div>
     </div>
+  </header>
 
-    <script type="module" src="/src/main.ts"></script>
-  </body>
+  <main class="workspace">
+    <!-- Sequence Timeline Panel -->
+    <section class="surface sequence-panel" aria-label="Video sequence">
+      <div class="panel-head">
+        <div>
+          <h2>Sequence</h2>
+          <p class="caption">Assemble clips in exact playback order. Only container headers are read.</p>
+        </div>
+        <div class="action-bar">
+          <button id="addIntroBtn" class="btn-secondary" type="button" title="Insert clip at the beginning">
+            <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M10 4.5v11M4.5 10h11" />
+            </svg>
+            <span>Intro</span>
+          </button>
+          <button id="addVideosBtn" class="btn-primary" type="button">
+            <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M10 4.5v11M4.5 10h11" />
+            </svg>
+            <span>Add Videos</span>
+          </button>
+          <button id="addOutroBtn" class="btn-secondary" type="button" title="Append clip at the end">
+            <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M10 4.5v11M4.5 10h11" />
+            </svg>
+            <span>Outro</span>
+          </button>
+          <button id="clearBtn" class="btn-ghost danger-text" type="button" disabled>Clear</button>
+        </div>
+      </div>
+
+      <input id="fileInput" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.m4v" hidden />
+
+      <div class="metrics-strip">
+        <div class="metric">
+          <span class="metric-label">Clips</span>
+          <span class="metric-value" id="statCount">0</span>
+        </div>
+        <div class="metric-divider"></div>
+        <div class="metric">
+          <span class="metric-label">Total Duration</span>
+          <span class="metric-value" id="statDuration">00:00:00</span>
+        </div>
+        <div class="metric-divider"></div>
+        <div class="metric">
+          <span class="metric-label">Input Size</span>
+          <span class="metric-value" id="statSize">0 MB</span>
+        </div>
+      </div>
+
+      <div id="pinnedBar" class="pinned-bar" style="display: none;">
+        <div class="pinned-info">
+          <span class="pinned-label">Defaults</span>
+          <div class="pinned-pills" id="pinnedPills"></div>
+        </div>
+        <button id="applyPinnedBtn" class="btn-secondary btn-compact" type="button">Apply Defaults</button>
+      </div>
+
+      <div id="compatBanner" class="callout">
+        <svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="10" cy="10" r="7.5" />
+          <path d="M10 9v4.5M10 6.5v.2" />
+        </svg>
+        <div class="callout-body">
+          Add at least two videos—such as an <strong>Intro</strong>, your <strong>Main</strong> video, and an
+          <strong>Outro</strong>—to inspect compatibility.
+        </div>
+      </div>
+
+      <div class="queue" id="queueList"></div>
+    </section>
+
+    <!-- Inspector Sidebar -->
+    <aside class="surface inspector-panel" aria-label="Export settings">
+      <div class="panel-head compact">
+        <h2>Export</h2>
+      </div>
+
+      <div class="control-group">
+        <span class="control-label">Mixing Mode</span>
+        <div class="segmented" id="modeSegmented" role="radiogroup" aria-label="Mixing Mode">
+          <button type="button" class="seg-btn is-active" data-value="auto" aria-checked="true">Auto</button>
+          <button type="button" class="seg-btn" data-value="copy" aria-checked="false">Lossless</button>
+          <button type="button" class="seg-btn" data-value="reencode" aria-checked="false">Re-encode</button>
+        </div>
+        <p id="modeDesc" class="control-hint"></p>
+      </div>
+
+      <div class="control-group">
+        <span class="control-label">Container</span>
+        <div class="segmented two-up" id="containerSegmented" role="radiogroup" aria-label="Container">
+          <button type="button" class="seg-btn is-active" data-value="mp4" aria-checked="true">MP4</button>
+          <button type="button" class="seg-btn" data-value="mkv" aria-checked="false">MKV</button>
+        </div>
+      </div>
+
+      <div class="control-group" id="reencodeOptions" style="display: none;">
+        <span class="control-label">Output Resolution</span>
+        <div class="segmented" id="resSegmented" role="radiogroup" aria-label="Output Resolution">
+          <button type="button" class="seg-btn is-active" data-value="auto" aria-checked="true">Auto</button>
+          <button type="button" class="seg-btn" data-value="1080p" aria-checked="false">1080p</button>
+          <button type="button" class="seg-btn" data-value="720p" aria-checked="false">720p</button>
+          <button type="button" class="seg-btn" data-value="4k" aria-checked="false">4K</button>
+        </div>
+      </div>
+
+      <div class="control-group" id="qualityOptions" style="display: none;">
+        <span class="control-label">Encoding Quality</span>
+        <div class="segmented" id="qualitySegmented" role="radiogroup" aria-label="Encoding Quality">
+          <button type="button" class="seg-btn" data-value="compact" aria-checked="false">Compact</button>
+          <button type="button" class="seg-btn" data-value="balanced" aria-checked="false">Balanced</button>
+          <button type="button" class="seg-btn is-active" data-value="high" aria-checked="true">High</button>
+        </div>
+      </div>
+
+      <div class="estimate-row" id="estimateRow" style="display: none;">
+        <span class="estimate-label">Estimated Output</span>
+        <span class="estimate-val" id="estimateVal">--</span>
+      </div>
+
+      <button id="mixBtn" class="btn-primary btn-export" type="button" disabled>
+        <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5" />
+        </svg>
+        <span>Mix &amp; Save Video…</span>
+      </button>
+
+      <div class="progress-sheet" id="progressBox">
+        <div class="progress-header">
+          <div class="progress-title-wrap">
+            <span id="jobStatusLabel" class="progress-title">Preparing…</span>
+            <span id="wakeBadge" class="wake-badge" style="display: none;" title="Screen Wake Lock active">Screen Awake</span>
+          </div>
+          <span id="jobPctLabel" class="progress-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+        <div id="jobStageLabel" class="progress-stage">Initializing…</div>
+        <div class="progress-grid">
+          <div><span class="pg-label">Speed</span><span id="jobSpeedLabel" class="pg-val">--</span></div>
+          <div><span class="pg-label">Elapsed</span><span id="jobTimeLabel" class="pg-val">0.0s</span></div>
+          <div><span class="pg-label">Written</span><span id="jobBytesLabel" class="pg-val">0 MB</span></div>
+          <div><span class="pg-label">Remaining</span><span id="jobEtaLabel" class="pg-val">--</span></div>
+        </div>
+        <div id="jobError" class="job-error" style="display: none;"></div>
+        <div class="progress-actions">
+          <button id="cancelBtn" class="btn-secondary danger-text" type="button"
+            style="flex: 1; justify-content: center;">Cancel</button>
+          <a id="downloadFallbackBtn" class="btn-success" style="display: none;">Save File</a>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="dropOverlay" class="drop-overlay" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <svg class="sf drop-overlay-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="3" />
+        <path d="M12 9v6M9 12h6" />
+      </svg>
+      <div class="drop-overlay-title">Drop videos to add to sequence</div>
+      <div class="drop-overlay-sub">Headers are inspected locally without uploading</div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+
 </html>
