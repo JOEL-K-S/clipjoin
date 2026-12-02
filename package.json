@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Preview-free offline-capable video concatenation studio powered by Mediabunny & WebCodecs, deployable on Vercel.",
+  "description": "ClipJoin — Free offline, preview-free video merger & lossless intro/outro joiner powered by Mediabunny & WebCodecs, deployable on Vercel.",
   "devEngines": {
     "packageManager": {
       "name": "npm",

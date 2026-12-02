@@ -1,6 +1,6 @@
-# Video Mixing Studio
+# ClipJoin
 
-A **zero-install, preview-free, offline-capable** web application for concatenating multiple videos in exact order (e.g., adding an **Intro** and **Outro** to a **2-hour main video**), ready to deploy on **Vercel** with **no Python and no FFmpeg installation required**.
+**ClipJoin — Free Offline Video Merger & Lossless Intro/Outro Joiner.** A **zero-install, preview-free, offline-capable** web application for concatenating multiple videos in exact order (e.g., adding a saved **Intro** and **Outro** to a **2-hour main video**), ready to deploy on **Vercel** with **no Python and no FFmpeg installation required**.
 
 ## How It Works
 

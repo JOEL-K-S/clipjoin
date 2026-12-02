@@ -7,11 +7,11 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
       manifest: {
-        name: 'Video Mixing Studio',
-        short_name: 'VideoMixing',
-        description: 'Preview-free offline video mixing & concatenation studio.',
-        theme_color: '#0b0f17',
-        background_color: '#0b0f17',
+        name: 'ClipJoin — Free Offline Video Merger & Lossless Intro/Outro Joiner',
+        short_name: 'ClipJoin',
+        description: 'Free offline, preview-free video merger & lossless intro/outro joiner with direct-to-disk streaming.',
+        theme_color: '#f5f5f7',
+        background_color: '#f5f5f7',
         display: 'standalone',
         icons: [
           {
