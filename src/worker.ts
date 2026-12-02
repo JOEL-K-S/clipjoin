@@ -1,4 +1,4 @@
-import { mixVideos, normalizeClipToReference } from './mixer';
+import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import type {
   ClipMetadata,
   MixMode,
@@ -36,6 +36,14 @@ export interface WorkerCancelMessage {
 export type WorkerOutboundMessage =
   | { type: 'progress'; progress: MixProgress }
   | {
+      type: 'telemetry';
+      event: string;
+      level: 'info' | 'warn' | 'error';
+      timings?: Record<string, number | string | boolean | null>;
+      context?: Record<string, unknown>;
+      error?: { name: string; message: string; stack?: string; source?: string };
+    }
+  | {
       type: 'done';
       usedMode: 'copy' | 'reencode';
       fileName: string;
@@ -56,6 +64,50 @@ export type WorkerOutboundMessage =
 
 let activeController: AbortController | null = null;
 
+function serializeWorkerError(err: unknown, source: string) {
+  if (err instanceof Error) {
+    return {
+      name: err.name || 'Error',
+      message: err.message || String(err),
+      stack: err.stack,
+      source,
+    };
+  }
+  return {
+    name: 'Error',
+    message: typeof err === 'string' ? err : JSON.stringify(err),
+    source,
+  };
+}
+
+function forwardTelemetry(payload: TelemetryPayload): void {
+  const level = payload.level ?? (payload.error ? 'error' : 'info');
+  self.postMessage({
+    type: 'telemetry',
+    event: payload.event,
+    level,
+    timings: payload.timings,
+    context: payload.context,
+    error: payload.error !== undefined ? serializeWorkerError(payload.error, 'worker') : undefined,
+  } satisfies WorkerOutboundMessage);
+}
+
+self.addEventListener('error', (ev) => {
+  forwardTelemetry({
+    event: 'worker_uncaught_error',
+    level: 'error',
+    error: ev.error ?? ev.message ?? 'Uncaught Worker error',
+  });
+});
+
+self.addEventListener('unhandledrejection', (ev) => {
+  forwardTelemetry({
+    event: 'worker_unhandled_rejection',
+    level: 'error',
+    error: ev.reason ?? 'Unhandled Worker rejection',
+  });
+});
+
 self.addEventListener(
   'message',
   async (event: MessageEvent<WorkerStartMessage | WorkerNormalizeMessage | WorkerCancelMessage>) => {
@@ -74,6 +126,7 @@ self.addEventListener(
           container: msg.container,
           quality: msg.quality,
           signal: activeController.signal,
+          onTelemetry: forwardTelemetry,
           onProgress: (progress) => {
             self.postMessage({ type: 'progress', progress } satisfies WorkerOutboundMessage);
           },
@@ -125,6 +178,7 @@ self.addEventListener(
         suggestedFileName: msg.suggestedFileName,
         writableStream,
         signal: activeController.signal,
+        onTelemetry: forwardTelemetry,
         onProgress: (progress) => {
           const payload: WorkerOutboundMessage = { type: 'progress', progress };
           self.postMessage(payload);

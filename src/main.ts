@@ -1,6 +1,6 @@
 import './styles.css';
 import { detectGpuCapabilities } from './gpu';
-import { mixVideos, normalizeClipToReference } from './mixer';
+import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile } from './probe';
 import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
 import {
@@ -13,6 +13,7 @@ import {
   initGlobalErrorHandlers,
   logError,
   logEvent,
+  serializeError,
   subscribeLogs,
 } from './telemetry';
 import type {
@@ -598,14 +599,51 @@ async function appendPendingFiles(items: PendingInputFile[], position: 'intro' |
         sizeBytes: c.sizeBytes,
         durationSec: c.durationSec,
         videoCodec: c.videoCodec,
+        videoCodecString: c.videoCodecString,
         width: c.width,
         height: c.height,
         fps: c.fps,
+        hasAudio: c.hasAudio,
         audioCodec: c.audioCodec,
+        audioCodecString: c.audioCodecString,
+        sampleRate: c.sampleRate,
+        channels: c.channels,
+        canDecodeVideo: c.canDecodeVideo,
+        canDecodeAudio: c.canDecodeAudio,
       })),
       canPacketCopy: compat?.canPacketCopy ?? null,
-      profileCount: compat?.profiles.length ?? 0,
+      referenceName: compat?.referenceName ?? null,
+      mismatchedIndices: compat?.mismatchedIndices ?? [],
+      clipDiffs: compat?.clipDiffs ?? {},
+      reasons: compat?.reasons ?? [],
+      profiles: (compat?.profiles ?? []).map((p) => ({
+        label: p.label,
+        clipCount: p.clipCount,
+        totalDurationSec: Number(p.totalDurationSec.toFixed(2)),
+        isDominant: p.isDominant,
+        matchesDominantSpsPps: p.matchesDominantSpsPps,
+      })),
     },
+  });
+}
+
+function handleMixerTelemetry(payload: TelemetryPayload): void {
+  void logEvent({
+    event: payload.event,
+    level: payload.level,
+    timings: payload.timings,
+    context: payload.context,
+    error: payload.error !== undefined ? serializeError(payload.error, 'mixer') : undefined,
+  });
+}
+
+function handleWorkerOutboundTelemetry(msg: Extract<WorkerOutboundMessage, { type: 'telemetry' }>): void {
+  void logEvent({
+    event: msg.event,
+    level: msg.level,
+    timings: msg.timings,
+    context: msg.context,
+    error: msg.error,
   });
 }
 
@@ -729,6 +767,8 @@ function runNormalizeInWorker(clip: ClipMetadata, reference: ClipMetadata): Prom
       const msg = event.data;
       if (msg.type === 'progress') {
         updateProgressUI(msg.progress);
+      } else if (msg.type === 'telemetry') {
+        handleWorkerOutboundTelemetry(msg);
       } else if (msg.type === 'normalized') {
         const blob = new Blob([msg.buffer], { type: msg.mimeType });
         resolve(new File([blob], msg.fileName, { type: msg.mimeType }));
@@ -780,6 +820,19 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
     for (const idx of indices) {
       const targetClip = clips[idx];
       if (!targetClip) continue;
+      void logEvent({
+        event: 'normalize_start',
+        context: {
+          clipName: targetClip.name,
+          clipProfile: `${targetClip.videoCodecString ?? targetClip.videoCodec} ${targetClip.width}x${targetClip.height} @${targetClip.fps ?? '?'}fps`,
+          referenceName: reference.name,
+          referenceProfile: `${reference.videoCodecString ?? reference.videoCodec} ${reference.width}x${reference.height} @${reference.fps ?? '?'}fps`,
+          diffTags: compat.clipDiffs[idx] ?? [],
+          container: selectedContainer,
+          quality: selectedQuality,
+          gpu: gpuCaps?.adapterName ?? null,
+        },
+      });
       let normalizedFile: File;
       let usedWorker = true;
       try {
@@ -788,6 +841,12 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
         if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
           throw workerErr;
         }
+        void logEvent({
+          event: 'worker_fallback_warn',
+          level: 'warn',
+          error: serializeError(workerErr, 'normalizeWorker'),
+          context: { clipName: targetClip.name, referenceName: reference.name },
+        });
         usedWorker = false;
         activeWorker?.terminate();
         activeWorker = null;
@@ -798,6 +857,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
           container: selectedContainer,
           quality: selectedQuality,
           signal: activeAbort.signal,
+          onTelemetry: handleMixerTelemetry,
           onProgress: updateProgressUI,
         });
         const base = targetClip.name.replace(/\.[^.]+$/, '');
@@ -835,6 +895,16 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
       const onlySpsDiffs = compat.mismatchedIndices.every((idx) =>
         (compat?.clipDiffs[idx] ?? []).every((d) => d === 'SPS/PPS'),
       );
+      void logEvent({
+        event: 'normalize_post_mismatch',
+        level: 'warn',
+        context: {
+          onlySpsDiffs,
+          reasons: compat.reasons,
+          clipDiffs: compat.clipDiffs,
+          container: selectedContainer,
+        },
+      });
       if (onlySpsDiffs) {
         jobStageLabel.textContent =
           'Resolution, FPS, and audio now match, but MP4 SPS/PPS headers still differ from the original encoder. Use Auto/Re-encode or MKV for export.';
@@ -1268,6 +1338,8 @@ function runMixInWorker(
       const msg = event.data;
       if (msg.type === 'progress') {
         updateProgressUI(msg.progress);
+      } else if (msg.type === 'telemetry') {
+        handleWorkerOutboundTelemetry(msg);
       } else if (msg.type === 'done') {
         const blob = msg.buffer ? new Blob([msg.buffer], { type: msg.mimeType ?? 'video/mp4' }) : undefined;
         resolve({
@@ -1355,6 +1427,22 @@ mixBtn.addEventListener('click', async () => {
   cancelBtn.style.display = 'inline-flex';
   cancelBtn.disabled = false;
 
+  void logEvent({
+    event: 'mix_start',
+    context: {
+      mode: selectedMode,
+      container: selectedContainer,
+      resolution: selectedResolution,
+      fps: selectedFps,
+      quality: selectedQuality,
+      clipCount: clips.length,
+      canPacketCopy: compat?.canPacketCopy ?? null,
+      mismatchedCount: compat?.mismatchedIndices.length ?? 0,
+      hasSaveHandle: Boolean(saveHandle),
+      gpu: gpuCaps?.adapterName ?? null,
+    },
+  });
+
   try {
     let usedMode: 'copy' | 'reencode';
     let fileName: string;
@@ -1371,6 +1459,12 @@ mixBtn.addEventListener('click', async () => {
       if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
         throw workerErr;
       }
+      void logEvent({
+        event: 'worker_fallback_warn',
+        level: 'warn',
+        error: serializeError(workerErr, 'mixWorker'),
+        context: { mode: selectedMode, container: selectedContainer, hasSaveHandle: Boolean(saveHandle) },
+      });
       usedWorker = false;
       activeWorker?.terminate();
       activeWorker = null;
@@ -1386,6 +1480,7 @@ mixBtn.addEventListener('click', async () => {
         suggestedFileName,
         writableStream,
         signal: activeAbort.signal,
+        onTelemetry: handleMixerTelemetry,
         onProgress: updateProgressUI,
       });
       usedMode = result.usedMode;

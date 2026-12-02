@@ -37,6 +37,16 @@ import type {
   TargetResolution,
 } from './types';
 
+export interface TelemetryPayload {
+  event: string;
+  level?: 'info' | 'warn' | 'error';
+  timings?: Record<string, number | string | boolean | null>;
+  context?: Record<string, unknown>;
+  error?: unknown;
+}
+
+export type TelemetryCallback = (payload: TelemetryPayload) => void;
+
 export interface MixOptions {
   clips: ClipMetadata[];
   mode: MixMode;
@@ -48,6 +58,7 @@ export interface MixOptions {
   writableStream?: FileSystemWritableFileStream | null;
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
+  onTelemetry?: TelemetryCallback;
 }
 
 export interface NormalizeClipOptions {
@@ -57,6 +68,7 @@ export interface NormalizeClipOptions {
   quality: QualityPreset;
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
+  onTelemetry?: TelemetryCallback;
 }
 
 function makeEven(n: number): number {
@@ -229,6 +241,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     writableStream,
     signal,
     onProgress,
+    onTelemetry,
   } = options;
 
   if (clips.length < 2) {
@@ -275,6 +288,17 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
 
   try {
     if (useMode === 'copy') {
+      const refClip = clips[compat.referenceIndex] ?? clips[0];
+      onTelemetry?.({
+        event: 'packet_copy_start',
+        timings: { totalDurationSec: Number(totalDuration.toFixed(2)), clipCount: clips.length },
+        context: {
+          refClipName: refClip?.name ?? null,
+          videoCodec: refClip?.videoCodecString ?? refClip?.videoCodec ?? null,
+          audioCodec: refClip?.audioCodecString ?? refClip?.audioCodec ?? null,
+          container,
+        },
+      });
       await runPacketCopy(
         clips,
         compat.referenceIndex,
@@ -296,6 +320,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         signal,
         (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
         'no-preference',
+        onTelemetry,
       );
     }
 
@@ -379,7 +404,7 @@ function wrapStageError(stage: string, clip: ClipMetadata, err: unknown): Error 
  * resolution, FPS, and audio settings while preserving trim points.
  */
 export async function normalizeClipToReference(options: NormalizeClipOptions): Promise<Blob> {
-  const { clip, reference, container, quality, signal, onProgress } = options;
+  const { clip, reference, container, quality, signal, onProgress, onTelemetry } = options;
   assertClipDecodable(clip);
 
   const attempts: Array<'no-preference' | 'prefer-software'> = ['no-preference', 'prefer-software'];
@@ -423,6 +448,7 @@ export async function normalizeClipToReference(options: NormalizeClipOptions): P
         signal,
         (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
         decoderAccel,
+        onTelemetry,
       );
       throwIfAborted(signal);
       emitProgress('finalizing', 99, 'Finalizing normalized clip…', totalDuration);
@@ -442,6 +468,19 @@ export async function normalizeClipToReference(options: NormalizeClipOptions): P
       }
       if (isAbortError(err)) throw err;
       lastError = err;
+      if (attemptIdx === 0) {
+        onTelemetry?.({
+          event: 'decoder_sw_fallback',
+          level: 'warn',
+          error: err,
+          context: {
+            scope: 'normalizeClipToReference',
+            clipName: clip.name,
+            videoCodec: clip.videoCodecString ?? clip.videoCodec,
+            audioCodec: clip.audioCodecString ?? clip.audioCodec,
+          },
+        });
+      }
       // Retry with software decoder on first attempt failure
     }
   }
@@ -629,6 +668,7 @@ async function runWebCodecsReencode(
   signal: AbortSignal | undefined,
   report: (pct: number, stage: string, processedSec: number) => void,
   decoderAccel: 'no-preference' | 'prefer-software' = 'no-preference',
+  onTelemetry?: TelemetryCallback,
 ): Promise<void> {
   clips.forEach(assertClipDecodable);
 
@@ -653,6 +693,24 @@ async function runWebCodecsReencode(
         sampleRate: targetSampleRate,
       })) ?? 'aac')
     : null;
+
+  onTelemetry?.({
+    event: 'encode_config_selected',
+    timings: { totalDurationSec: Number(totalDuration.toFixed(2)), clipCount: clips.length },
+    context: {
+      videoCodec,
+      audioCodec,
+      preferHardware,
+      decoderAccel,
+      width,
+      height,
+      cfrFps: cfrFps ?? 'vfr',
+      quality: qualityPreset,
+      container,
+      sampleRate: targetSampleRate,
+      channels: targetChannels,
+    },
+  });
 
   const videoSource = new VideoSampleSource({
     codec: videoCodec,
@@ -814,6 +872,16 @@ async function runWebCodecsReencode(
         } catch (err) {
           if (isAbortError(err)) throw err;
           if (decoderAccel !== 'prefer-software' && clipFramesPushed === 0) {
+            onTelemetry?.({
+              event: 'decoder_sw_fallback',
+              level: 'warn',
+              error: err,
+              context: {
+                scope: 'pumpVideo',
+                clipName: clip.name,
+                videoCodec: clip.videoCodecString ?? clip.videoCodec,
+              },
+            });
             try {
               await pumpVideoWithAccel('prefer-software');
               return;

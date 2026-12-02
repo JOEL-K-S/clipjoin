@@ -26,7 +26,7 @@ export interface DiagnosticEntry {
 }
 
 const STORAGE_KEY = 'cj-diagnostics-v1';
-const MAX_LOGS = 100;
+const MAX_LOGS = 250;
 const SESSION_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
 type Listener = () => void;
@@ -124,6 +124,7 @@ export async function logEvent(params: {
   timings?: Record<string, number | string | boolean | null>;
   context?: Record<string, unknown>;
   error?: { name: string; message: string; stack?: string; source?: string };
+  skipServer?: boolean;
 }): Promise<void> {
   const entry: DiagnosticEntry = {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -141,7 +142,12 @@ export async function logEvent(params: {
   saveStoredLogs();
   notify();
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
+  if (
+    params.skipServer ||
+    (isAutomated && params.event === 'session_start') ||
+    (typeof navigator !== 'undefined' && !navigator.onLine)
+  ) {
     return;
   }
 

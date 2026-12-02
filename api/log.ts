@@ -2,6 +2,10 @@ export const config = {
   runtime: 'nodejs',
 };
 
+declare const process: {
+  env: Record<string, string | undefined>;
+};
+
 interface TelemetryBody {
   event?: string;
   level?: 'info' | 'warn' | 'error';
@@ -17,6 +21,8 @@ interface TelemetryBody {
   };
 }
 
+const BOT_UA_PATTERN = /HeadlessChrome|bot|crawler|spider|vercel-screenshot|pingdom|uptime/i;
+
 function firstIp(headerVal: string | null): string | null {
   if (!headerVal) return null;
   const first = headerVal.split(',')[0]?.trim();
@@ -26,6 +32,79 @@ function firstIp(headerVal: string | null): string | null {
 function safeStr(val: unknown, maxLen = 400): string | null {
   if (typeof val !== 'string') return null;
   return val.length > maxLen ? `${val.slice(0, maxLen)}…` : val;
+}
+
+function decodeGeoValue(val: string | null): string | null {
+  if (!val) return null;
+  try {
+    return decodeURIComponent(val);
+  } catch {
+    return val;
+  }
+}
+
+async function persistToUpstash(entry: Record<string, unknown>, level: string): Promise<void> {
+  const url = process.env.UPSTASH_REDIS_REST_URL?.replace(/\/$/, '');
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return;
+
+  const serialized = JSON.stringify(entry);
+  const commands: Array<[string, ...Array<string | number>]> = [
+    ['LPUSH', 'clipjoin:logs', serialized],
+    ['LTRIM', 'clipjoin:logs', 0, 1999],
+  ];
+  if (level === 'error' || level === 'warn') {
+    commands.push(['LPUSH', 'clipjoin:errors', serialized], ['LTRIM', 'clipjoin:errors', 0, 999]);
+  }
+
+  await fetch(`${url}/pipeline`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(commands),
+    signal: AbortSignal.timeout(2500),
+  });
+}
+
+async function ingestToAxiom(entry: Record<string, unknown>): Promise<void> {
+  const token = process.env.AXIOM_TOKEN;
+  const dataset = process.env.AXIOM_DATASET;
+  if (!token || !dataset) return;
+
+  await fetch(`https://api.axiom.co/v1/datasets/${encodeURIComponent(dataset)}/ingest`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify([entry]),
+    signal: AbortSignal.timeout(2500),
+  });
+}
+
+async function notifyErrorWebhook(entry: {
+  id: string;
+  event: string;
+  level: string;
+  network: { ip: string; country: string | null; city: string | null };
+  error: { name: string | null; message: string | null; source: string | null } | null;
+  context: Record<string, unknown> | null;
+}): Promise<void> {
+  const webhookUrl = process.env.ERROR_WEBHOOK_URL;
+  if (!webhookUrl || entry.level !== 'error') return;
+
+  const loc = [entry.network.city, entry.network.country].filter(Boolean).join(', ') || 'Unknown';
+  const msg = entry.error?.message ?? 'Unknown error';
+  const text = `**[ClipJoin Error]** \`${entry.event}\` (${entry.id})\n• **IP/Geo:** \`${entry.network.ip}\` (${loc})\n• **Error:** ${entry.error?.name ?? 'Error'}: ${msg}\n• **Context:** \`${JSON.stringify(entry.context ?? {}).slice(0, 400)}\``;
+
+  await fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: text, text }),
+    signal: AbortSignal.timeout(2500),
+  });
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -38,9 +117,9 @@ export async function POST(request: Request): Promise<Response> {
   const ip = firstIp(forwardedFor) ?? firstIp(vercelForwarded) ?? realIp ?? 'unknown';
 
   const geo = {
-    country: request.headers.get('x-vercel-ip-country') ?? null,
-    region: request.headers.get('x-vercel-ip-country-region') ?? null,
-    city: request.headers.get('x-vercel-ip-city') ?? null,
+    country: decodeGeoValue(request.headers.get('x-vercel-ip-country')),
+    region: decodeGeoValue(request.headers.get('x-vercel-ip-country-region')),
+    city: decodeGeoValue(request.headers.get('x-vercel-ip-city')),
   };
 
   const userAgent = safeStr(request.headers.get('user-agent'), 280);
@@ -68,6 +147,15 @@ export async function POST(request: Request): Promise<Response> {
 
   const event = safeStr(body.event, 64) ?? 'unknown';
   const level = body.level === 'error' || body.level === 'warn' ? body.level : 'info';
+
+  // Skip automated headless crawlers from polluting server/external logs on idle pings
+  if (userAgent && BOT_UA_PATTERN.test(userAgent) && level === 'info') {
+    return Response.json(
+      { ok: true, filtered: true, receivedAt, ip, geo },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
   const logEntry = {
     app: 'clipjoin',
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
@@ -105,6 +193,13 @@ export async function POST(request: Request): Promise<Response> {
     console.log(`[CLIPJOIN_LOG] ${line}`);
   }
 
+  // Persist/notify asynchronously if external free-tier backends are configured
+  await Promise.allSettled([
+    persistToUpstash(logEntry, level),
+    ingestToAxiom(logEntry),
+    notifyErrorWebhook(logEntry),
+  ]);
+
   return Response.json(
     {
       ok: true,
@@ -122,11 +217,47 @@ export async function POST(request: Request): Promise<Response> {
   );
 }
 
-export async function GET(): Promise<Response> {
+export async function GET(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const adminToken = process.env.LOGS_ADMIN_TOKEN;
+  const providedToken = request.headers.get('x-logs-token') ?? url.searchParams.get('token');
+  const upstashUrl = process.env.UPSTASH_REDIS_REST_URL?.replace(/\/$/, '');
+  const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+
+  if (url.searchParams.has('list') && adminToken && providedToken === adminToken && upstashUrl && upstashToken) {
+    const key = url.searchParams.get('list') === 'errors' ? 'clipjoin:errors' : 'clipjoin:logs';
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || '50')));
+    try {
+      const redisRes = await fetch(`${upstashUrl}/lrange/${key}/0/${limit - 1}`, {
+        headers: { Authorization: `Bearer ${upstashToken}` },
+        signal: AbortSignal.timeout(3000),
+      });
+      const data = (await redisRes.json()) as { result?: string[] };
+      const entries = (data.result ?? []).map((item) => {
+        try {
+          return JSON.parse(item);
+        } catch {
+          return item;
+        }
+      });
+      return Response.json(
+        { ok: true, key, count: entries.length, entries },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } },
+      );
+    } catch {
+      return Response.json({ ok: false, error: 'Failed to query Upstash logs' }, { status: 502 });
+    }
+  }
+
   return Response.json(
     {
       ok: true,
       service: 'clipjoin-telemetry',
+      persistence: {
+        upstash: Boolean(upstashUrl && upstashToken),
+        axiom: Boolean(process.env.AXIOM_TOKEN && process.env.AXIOM_DATASET),
+        errorWebhook: Boolean(process.env.ERROR_WEBHOOK_URL),
+      },
       usage: 'POST telemetry JSON events to log errors, client IP/geo, and detailed timings.',
     },
     { status: 200, headers: { 'Cache-Control': 'no-store' } },
