@@ -8,10 +8,46 @@
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
   <title>ClipJoin — Free Offline Video Merger &amp; Lossless Intro/Outro Joiner</title>
   <meta name="description" content="Merge multiple videos in order offline with zero upload and no preview lag. Add a saved Intro and Outro to 2-hour+ videos using lossless packet copy or hardware WebCodecs re-encoding." />
+  <meta name="keywords" content="merge videos offline, join mp4 lossless, lossless video combiner, add intro and outro to video, free video merger no upload, concatenate videos in browser, merge large videos without re-encoding, offline pwa video joiner, trim and merge mp4, combine mkv mov mp4 locally" />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://video-mixing.vercel.app/" />
   <meta name="apple-mobile-web-app-title" content="ClipJoin" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="ClipJoin" />
+  <meta property="og:url" content="https://video-mixing.vercel.app/" />
   <meta property="og:title" content="ClipJoin — Free Offline Video Merger &amp; Lossless Intro/Outro Joiner" />
   <meta property="og:description" content="Preview-free, zero-upload offline video combiner with lossless merging, per-clip trimming, Web Worker offloading, and direct-to-disk streaming." />
+  <meta property="og:image" content="https://video-mixing.vercel.app/icon.svg" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="ClipJoin — Free Offline Video Merger &amp; Lossless Intro/Outro Joiner" />
+  <meta name="twitter:description" content="Merge large MP4, MKV, and MOV videos offline in exact order with lossless packet copy, saved intro/outro presets, and direct-to-disk streaming." />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "ClipJoin",
+      "url": "https://video-mixing.vercel.app/",
+      "applicationCategory": "MultimediaApplication",
+      "operatingSystem": "Windows, macOS, Linux, ChromeOS",
+      "browserRequirements": "Requires a modern Chromium-based or WebCodecs-compatible browser",
+      "description": "Free offline, preview-free video merger and lossless intro/outro joiner with direct-to-disk streaming, per-clip start/end trim, and zero server uploads.",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "featureList": [
+        "Lossless packet-copy MP4 and MKV video concatenation",
+        "Saved default Intro and Outro slots via IndexedDB",
+        "Preview-free header inspection for 2-hour+ multi-GB files",
+        "Direct-to-disk File System Access streaming",
+        "Per-clip start and end timestamp trimming",
+        "Hardware WebCodecs re-encoding with quality presets",
+        "100% offline Progressive Web App (PWA) with zero uploads"
+      ]
+    }
+  </script>
 </head>
 
 <body>
@@ -210,6 +246,27 @@
       </div>
     </aside>
   </main>
+
+  <section class="info-footer" aria-label="About ClipJoin">
+    <div class="info-grid">
+      <article class="info-card">
+        <h2>Lossless MP4 &amp; MKV Video Merger</h2>
+        <p>Join compatible MP4, MOV, and MKV videos without re-encoding. ClipJoin copies encoded video and audio packets directly into a single file at disk speed.</p>
+      </article>
+      <article class="info-card">
+        <h2>Fast Intro &amp; Outro Combiner</h2>
+        <p>Wrap 2-hour recordings with saved Intro and Outro clips in one click. Reorder segments, inspect codec differences, and apply defaults automatically.</p>
+      </article>
+      <article class="info-card">
+        <h2>100% Offline, Zero Upload Privacy</h2>
+        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active.</p>
+      </article>
+      <article class="info-card">
+        <h2>Preview-Free Trimming &amp; Encoding</h2>
+        <p>Trim clip start and end timestamps, pick Compact, Balanced, or High output quality, and check estimated file sizes before exporting in a background worker.</p>
+      </article>
+    </div>
+  </section>
 
   <div id="dropOverlay" class="drop-overlay" aria-hidden="true">
     <div class="drop-overlay-card">

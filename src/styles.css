@@ -993,3 +993,44 @@ button:disabled {
   font-weight: 600;
   letter-spacing: 0.01em;
 }
+
+/* ---------- SEO Info Footer ---------- */
+.info-footer {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 1.5rem 3rem;
+}
+
+.info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.9rem;
+}
+
+.info-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 1rem 1.1rem;
+}
+
+.info-card h2 {
+  font-size: 0.85rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  margin: 0 0 0.35rem;
+}
+
+.info-card p {
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+@media (max-width: 920px) {
+  .info-footer {
+    padding: 0 1rem 2.5rem;
+  }
+}
