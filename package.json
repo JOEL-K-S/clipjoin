@@ -4,6 +4,12 @@
   "private": true,
   "type": "module",
   "description": "Preview-free offline-capable video concatenation studio powered by Mediabunny & WebCodecs, deployable on Vercel.",
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": "11.19.0"
+    }
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -13,6 +19,7 @@
     "mediabunny": "^1.66.5"
   },
   "devDependencies": {
+    "turbo": "^2.11.13",
     "typescript": "^5.8.0",
     "vite": "^6.2.0",
     "vite-plugin-pwa": "^0.21.2"
