@@ -295,6 +295,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         totalDuration,
         signal,
         (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
+        'no-preference',
       );
     }
 
@@ -348,59 +349,104 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   }
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
+function assertClipDecodable(clip: ClipMetadata): void {
+  if (!clip.canDecodeVideo) {
+    throw new Error(
+      `Browser cannot decode video codec '${clip.videoCodecString ?? clip.videoCodec ?? 'unknown'}' in ${clip.name}. Try converting to H.264/AVC externally or using a browser with HEVC/AV1 support.`,
+    );
+  }
+  if (clip.hasAudio && !clip.canDecodeAudio) {
+    throw new Error(
+      `Browser cannot decode audio codec '${clip.audioCodecString ?? clip.audioCodec ?? 'unknown'}' in ${clip.name}.`,
+    );
+  }
+}
+
+function wrapStageError(stage: string, clip: ClipMetadata, err: unknown): Error {
+  if (isAbortError(err)) return err as Error;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.startsWith('[')) return err instanceof Error ? err : new Error(msg);
+  const codec = clip.videoCodecString ?? clip.videoCodec ?? '?';
+  return new Error(`[${stage}] ${clip.name} (${codec}): ${msg}`);
+}
+
 /**
  * Re-encode a single mismatched clip to match the dominant reference clip's codec,
  * resolution, FPS, and audio settings while preserving trim points.
  */
 export async function normalizeClipToReference(options: NormalizeClipOptions): Promise<Blob> {
   const { clip, reference, container, quality, signal, onProgress } = options;
-  const startMs = performance.now();
-  const totalDuration = effectiveClipDuration(clip);
-  let bytesWritten = 0;
+  assertClipDecodable(clip);
 
-  const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
-  emitProgress('preparing', 0, `Normalizing ${clip.name} to match ${reference.name}…`, 0);
+  const attempts: Array<'no-preference' | 'prefer-software'> = ['no-preference', 'prefer-software'];
+  let lastError: unknown;
 
-  const target = new BufferTarget();
-  target.on('write', ({ end }) => {
-    if (end > bytesWritten) bytesWritten = end;
-  });
+  for (let attemptIdx = 0; attemptIdx < attempts.length; attemptIdx++) {
+    const decoderAccel = attempts[attemptIdx];
+    const startMs = performance.now();
+    const totalDuration = effectiveClipDuration(clip);
+    let bytesWritten = 0;
 
-  const format =
-    container === 'mkv' ? new MkvOutputFormat() : new Mp4OutputFormat({ fastStart: 'in-memory' });
-  const output = new Output({ format, target });
-
-  try {
-    await runWebCodecsReencode(
-      [clip],
-      reference,
-      'auto',
-      'match',
-      quality,
-      container,
-      output,
-      totalDuration,
-      signal,
-      (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
+    const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
+    emitProgress(
+      'preparing',
+      0,
+      attemptIdx === 0
+        ? `Normalizing ${clip.name} to match ${reference.name}…`
+        : `Retrying ${clip.name} with software decoder…`,
+      0,
     );
-    throwIfAborted(signal);
-    emitProgress('finalizing', 99, 'Finalizing normalized clip…', totalDuration);
-    await output.finalize();
 
-    const elapsedSec = (performance.now() - startMs) / 1000;
-    emitProgress('done', 100, `Normalized in ${elapsedSec.toFixed(1)}s`, totalDuration);
-    const mimeType = container === 'mkv' ? 'video/x-matroska' : 'video/mp4';
-    return new Blob([target.buffer!], { type: mimeType });
-  } catch (err) {
+    const target = new BufferTarget();
+    target.on('write', ({ end }) => {
+      if (end > bytesWritten) bytesWritten = end;
+    });
+
+    const format =
+      container === 'mkv' ? new MkvOutputFormat() : new Mp4OutputFormat({ fastStart: 'in-memory' });
+    const output = new Output({ format, target });
+
     try {
-      if (output.state === 'started' || output.state === 'pending') {
-        await output.cancel();
+      await runWebCodecsReencode(
+        [clip],
+        reference,
+        'auto',
+        'match',
+        quality,
+        container,
+        output,
+        totalDuration,
+        signal,
+        (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
+        decoderAccel,
+      );
+      throwIfAborted(signal);
+      emitProgress('finalizing', 99, 'Finalizing normalized clip…', totalDuration);
+      await output.finalize();
+
+      const elapsedSec = (performance.now() - startMs) / 1000;
+      emitProgress('done', 100, `Normalized in ${elapsedSec.toFixed(1)}s`, totalDuration);
+      const mimeType = container === 'mkv' ? 'video/x-matroska' : 'video/mp4';
+      return new Blob([target.buffer!], { type: mimeType });
+    } catch (err) {
+      try {
+        if (output.state === 'started' || output.state === 'pending') {
+          await output.cancel();
+        }
+      } catch {
+        // Ignore cleanup error
       }
-    } catch {
-      // Ignore cleanup error
+      if (isAbortError(err)) throw err;
+      lastError = err;
+      // Retry with software decoder on first attempt failure
     }
-    throw err;
   }
+
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 async function runPacketCopy(
@@ -582,7 +628,10 @@ async function runWebCodecsReencode(
   totalDuration: number,
   signal: AbortSignal | undefined,
   report: (pct: number, stage: string, processedSec: number) => void,
+  decoderAccel: 'no-preference' | 'prefer-software' = 'no-preference',
 ): Promise<void> {
+  clips.forEach(assertClipDecodable);
+
   const { width, height } = resolveTargetResolution(ref, targetResolution);
   const cfrFps = resolveTargetFps(ref, targetFpsMode);
   const quality = resolveQuality(qualityPreset);
@@ -653,20 +702,28 @@ async function runWebCodecsReencode(
       if (!vTrack) throw new Error(`Missing video track in ${clip.name}`);
 
       const vFirstTs = await vTrack.getFirstTimestamp();
+      const hasStartTrim = trimStart > 0.05;
+      const hasEndTrim = trimEnd < clip.durationSec - 0.05;
       const vStartAbs = vFirstTs + trimStart;
       const vEndAbs = vFirstTs + trimEnd;
+      const rangeStart = hasStartTrim ? vStartAbs : undefined;
+      const rangeEnd = hasEndTrim ? vEndAbs : undefined;
       const vClipStart = Math.max(clipOffset, maxVideoEnd);
 
-      const pumpVideo = async () => {
-        const vSink = new VideoSampleSink(vTrack);
+      let clipFramesPushed = 0;
+
+      const pumpVideoWithAccel = async (accel: 'no-preference' | 'prefer-software'): Promise<number> => {
+        const vSink = new VideoSampleSink(vTrack, { hardwareAcceleration: accel });
         const frameStep = cfrFps ? 1 / cfrFps : 0;
         const clipStartTick = cfrFps ? Math.max(cfrFrameIdx, Math.round(clipOffset * cfrFps)) : 0;
         if (cfrFps) cfrFrameIdx = clipStartTick;
         const clipBaseTs = cfrFps ? clipStartTick * frameStep : vClipStart;
+        const baseOffsetAnchor = hasStartTrim ? vStartAbs : vFirstTs;
+        let framesOut = 0;
 
-        for await (const sample of vSink.samples(vStartAbs, vEndAbs)) {
+        for await (const sample of vSink.samples(rangeStart, rangeEnd)) {
           throwIfAborted(signal);
-          const relTs = Math.max(0, sample.timestamp - vStartAbs);
+          const relTs = Math.max(0, sample.timestamp - baseOffsetAnchor);
           const dur = sample.duration > 0 ? sample.duration : 1 / (clip.fps || 30);
 
           try {
@@ -680,6 +737,7 @@ async function runWebCodecsReencode(
               const shiftedTs = clipBaseTs + relTs;
               if (exactMatch) {
                 sample.setTimestamp(shiftedTs);
+                clipFramesPushed++;
                 await videoSource.add(sample);
               } else {
                 ctx.fillStyle = '#000000';
@@ -690,11 +748,13 @@ async function runWebCodecsReencode(
                   duration: dur,
                 });
                 try {
+                  clipFramesPushed++;
                   await videoSource.add(normalized);
                 } finally {
                   normalized.close();
                 }
               }
+              framesOut++;
               const endTs = shiftedTs + dur;
               if (endTs > maxVideoEnd) maxVideoEnd = endTs;
             } else {
@@ -718,12 +778,14 @@ async function runWebCodecsReencode(
                   duration: frameStep,
                 });
                 try {
+                  clipFramesPushed++;
                   await videoSource.add(paced);
                 } finally {
                   paced.close();
                 }
                 cfrFrameIdx++;
                 emitted++;
+                framesOut++;
                 const endTs = gridTs + frameStep;
                 if (endTs > maxVideoEnd) maxVideoEnd = endTs;
               }
@@ -742,6 +804,24 @@ async function runWebCodecsReencode(
               processed,
             );
           }
+        }
+        return framesOut;
+      };
+
+      const pumpVideo = async () => {
+        try {
+          await pumpVideoWithAccel(decoderAccel);
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          if (decoderAccel !== 'prefer-software' && clipFramesPushed === 0) {
+            try {
+              await pumpVideoWithAccel('prefer-software');
+              return;
+            } catch (swErr) {
+              throw wrapStageError('Video Decode (SW fallback)', clip, swErr);
+            }
+          }
+          throw wrapStageError('Video Decode', clip, err);
         }
       };
 
@@ -773,40 +853,47 @@ async function runWebCodecsReencode(
         const aFirstTs = await aTrack.getFirstTimestamp();
         const aStartAbs = aFirstTs + trimStart;
         const aEndAbs = aFirstTs + trimEnd;
+        const aRangeStart = hasStartTrim ? aStartAbs : undefined;
+        const aRangeEnd = hasEndTrim ? aEndAbs : undefined;
+        const aBaseOffsetAnchor = hasStartTrim ? aStartAbs : aFirstTs;
         const aSink = new AudioSampleSink(aTrack);
 
-        for await (const sample of aSink.samples(aStartAbs, aEndAbs)) {
-          throwIfAborted(signal);
-          const shiftedTs = Math.max(0, sample.timestamp - aStartAbs + aClipStart);
-          try {
-            if (
-              sample.sampleRate === targetSampleRate &&
-              sample.numberOfChannels === targetChannels
-            ) {
-              sample.setTimestamp(shiftedTs);
-              await audioSource.add(sample);
-              if (shiftedTs + sample.duration > maxAudioEnd) {
-                maxAudioEnd = shiftedTs + sample.duration;
-              }
-            } else {
-              const resampled = resampleAudioSample(
-                sample,
-                targetSampleRate,
-                targetChannels,
-                shiftedTs,
-              );
-              try {
-                await audioSource.add(resampled);
-                if (resampled.timestamp + resampled.duration > maxAudioEnd) {
-                  maxAudioEnd = resampled.timestamp + resampled.duration;
+        try {
+          for await (const sample of aSink.samples(aRangeStart, aRangeEnd)) {
+            throwIfAborted(signal);
+            const shiftedTs = Math.max(0, sample.timestamp - aBaseOffsetAnchor + aClipStart);
+            try {
+              if (
+                sample.sampleRate === targetSampleRate &&
+                sample.numberOfChannels === targetChannels
+              ) {
+                sample.setTimestamp(shiftedTs);
+                await audioSource.add(sample);
+                if (shiftedTs + sample.duration > maxAudioEnd) {
+                  maxAudioEnd = shiftedTs + sample.duration;
                 }
-              } finally {
-                resampled.close();
+              } else {
+                const resampled = resampleAudioSample(
+                  sample,
+                  targetSampleRate,
+                  targetChannels,
+                  shiftedTs,
+                );
+                try {
+                  await audioSource.add(resampled);
+                  if (resampled.timestamp + resampled.duration > maxAudioEnd) {
+                    maxAudioEnd = resampled.timestamp + resampled.duration;
+                  }
+                } finally {
+                  resampled.close();
+                }
               }
+            } finally {
+              sample.close();
             }
-          } finally {
-            sample.close();
           }
+        } catch (err) {
+          throw wrapStageError('Audio Decode', clip, err);
         }
       };
 
