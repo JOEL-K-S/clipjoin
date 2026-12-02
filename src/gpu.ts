@@ -14,7 +14,7 @@ interface NavigatorGpuAdapter {
 
 interface NavigatorWithGpu extends Navigator {
   gpu?: {
-    requestAdapter(): Promise<NavigatorGpuAdapter | null>;
+    requestAdapter(options?: { powerPreference?: 'low-power' | 'high-performance' }): Promise<NavigatorGpuAdapter | null>;
   };
 }
 
@@ -108,7 +108,9 @@ export async function detectGpuCapabilities(): Promise<GpuCapabilities> {
   try {
     const navGpu = (navigator as NavigatorWithGpu).gpu;
     if (navGpu) {
-      const adapter = await navGpu.requestAdapter();
+      const adapter =
+        (await navGpu.requestAdapter({ powerPreference: 'high-performance' })) ??
+        (await navGpu.requestAdapter());
       const info = adapter?.info;
       if (info) {
         vendor = info.vendor || null;
@@ -122,7 +124,11 @@ export async function detectGpuCapabilities(): Promise<GpuCapabilities> {
   if (!adapterName && typeof document !== 'undefined') {
     try {
       const canvas = document.createElement('canvas');
-      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+      const gl =
+        canvas.getContext('webgl2', { powerPreference: 'high-performance' }) ||
+        canvas.getContext('webgl', { powerPreference: 'high-performance' }) ||
+        canvas.getContext('webgl2') ||
+        canvas.getContext('webgl');
       if (gl) {
         const dbg = gl.getExtension('WEBGL_debug_renderer_info');
         if (dbg) {
@@ -148,7 +154,10 @@ export async function detectGpuCapabilities(): Promise<GpuCapabilities> {
   const combined = `${vendor ?? ''} ${adapterName ?? ''}`.toLowerCase();
   const isWindows =
     typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('windows');
-  const optimusHint = isWindows && combined.includes('intel');
+  const optimusHint =
+    isWindows &&
+    !combined.includes('nvidia') &&
+    (combined.includes('intel') || combined.includes('radeon') || combined.includes('amd'));
 
   return {
     adapterName,

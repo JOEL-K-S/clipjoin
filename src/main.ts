@@ -357,13 +357,24 @@ function updateEnvironmentBadges(): void {
       gpuBadge.title =
         `GPU: ${gpu.adapterName ?? 'Detected'} | Hardware encode: ${codecs}` +
         (gpu.optimusHint
-          ? ' (Dual-GPU Windows tip: set Chrome/Edge to High Performance in Windows Graphics settings to use NVIDIA NVENC)'
+          ? ' (Dual-GPU Windows tip: click for steps to switch Chrome/Edge to NVIDIA NVENC)'
           : '');
     } else {
       setStatusChip(gpuBadge, 'CPU Encode', 'warn');
       gpuBadge.title =
-        `GPU: ${gpu.adapterName ?? 'Unknown'} — WebCodecs hardware encode not reported; re-encode may run on CPU.`;
+        `GPU: ${gpu.adapterName ?? 'Unknown'} — WebCodecs hardware encode not reported; click for GPU setup tips.`;
     }
+
+    gpuBadge.style.cursor = 'pointer';
+    gpuBadge.onclick = () => {
+      const base =
+        `Active Browser GPU: ${gpu.adapterName ?? 'Unknown'}\n` +
+        `Hardware Codecs (1080p): ${codecs || 'None reported (CPU fallback)'}`;
+      const tip = gpu.optimusHint
+        ? `\n\nUsing a laptop with NVIDIA?\nWindows forces browsers onto the integrated GPU by default (so WebCodecs uses Intel/AMD instead of NVIDIA NVENC).\n\nTo enable NVIDIA:\n1. Open Windows Settings → System → Display → Graphics\n2. Select Chrome or Edge → Options → "High performance" (NVIDIA GPU)\n3. Fully quit Chrome/Edge (Task Manager / chrome://restart) and reopen ClipJoin.`
+        : '';
+      alert(base + tip);
+    };
 
     void logEvent({
       event: 'session_start',
