@@ -1,0 +1,54 @@
+import type { AudioCodec, VideoCodec } from 'mediabunny';
+
+export type MixMode = 'auto' | 'copy' | 'reencode';
+export type OutputContainer = 'mp4' | 'mkv';
+export type TargetResolution = 'auto' | '1080p' | '720p' | '4k';
+
+export interface ClipMetadata {
+  id: string;
+  file: File;
+  name: string;
+  sizeBytes: number;
+  durationSec: number;
+  formatName: string;
+  videoCodec: VideoCodec | null;
+  videoCodecString: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  videoDescriptionHex: string | null;
+  hasAudio: boolean;
+  audioCodec: AudioCodec | null;
+  audioCodecString: string | null;
+  sampleRate: number | null;
+  channels: number | null;
+  canDecodeVideo: boolean;
+  canDecodeAudio: boolean;
+}
+
+export interface CompatibilityReport {
+  canPacketCopy: boolean;
+  referenceIndex: number;
+  referenceName: string;
+  mismatchedIndices: number[];
+  reasons: string[];
+}
+
+export interface MixProgress {
+  phase: 'preparing' | 'copying' | 'reencoding' | 'finalizing' | 'done' | 'cancelled' | 'error';
+  percent: number;
+  stage: string;
+  elapsedSec: number;
+  etaSec: number | null;
+  speedMultiplier: number | null;
+  bytesWritten: number;
+}
+
+export interface MixResult {
+  usedMode: 'copy' | 'reencode';
+  fileName: string;
+  bytesWritten: number;
+  elapsedSec: number;
+  blob?: Blob;
+  streamedToDisk: boolean;
+}

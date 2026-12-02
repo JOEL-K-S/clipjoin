@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b0f17" />
+    <title>Video Mixing Studio — Offline &amp; Preview-Free</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <h1>🎬 Video Mixing Studio</h1>
+        <span class="pill">Zero Install • No Preview • 100% Local</span>
+      </div>
+      <div class="header-badges">
+        <button id="installAppBtn" class="pill install-btn" style="display: none;">⬇ Install Offline App</button>
+        <span id="streamBadge" class="pill">Checking Browser APIs...</span>
+        <span id="netBadge" class="pill ok">Online</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">1. Video Sequence (Exact Playback Order)</div>
+            <div class="sub">Reads file headers only — no video preview, no cloud upload, no Python/FFmpeg needed.</div>
+          </div>
+          <div class="toolbar">
+            <button id="addIntroBtn" title="Prepend video(s) at the beginning">+ Intro (Top)</button>
+            <button id="addVideosBtn" class="primary">+ Add Videos</button>
+            <button id="addOutroBtn" title="Append video(s) at the end">+ Outro (End)</button>
+            <button id="clearBtn" class="danger" disabled>Clear</button>
+          </div>
+        </div>
+
+        <input id="fileInput" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.m4v" hidden />
+
+        <div class="stats-bar">
+          <div class="stat">
+            <div class="stat-label">Clips in Order</div>
+            <div class="stat-val" id="statCount">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Total Duration</div>
+            <div class="stat-val" id="statDuration">00:00:00</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Total Input Size</div>
+            <div class="stat-val" id="statSize">0 MB</div>
+          </div>
+        </div>
+
+        <div id="compatBanner" class="compat-box">
+          Drop videos here or click <strong>+ Intro (Top)</strong>, <strong>+ Add Videos</strong>, or <strong>+ Outro (End)</strong>.
+        </div>
+
+        <div class="queue" id="queueList">
+          <div class="empty-queue" id="dropHint">
+            Drag &amp; drop videos anywhere in this box<br />
+            Ideal for adding an <strong>Intro</strong> and <strong>Outro</strong> to a <strong>2-hour main video</strong>.
+          </div>
+        </div>
+      </section>
+
+      <aside class="card">
+        <div class="card-header">
+          <div class="card-title">2. Mix &amp; Save Settings</div>
+        </div>
+
+        <div>
+          <label class="field-label" for="mixMode">Merging Mode</label>
+          <select id="mixMode">
+            <option value="auto">Auto (Recommended — Lossless Copy if Compatible)</option>
+            <option value="copy">Force Fast Lossless Copy (Zero Re-encode)</option>
+            <option value="reencode">Hardware WebCodecs Re-encode (Normalize All)</option>
+          </select>
+          <div id="modeDesc" class="mode-desc">
+            Uses instant packet-level copying when codecs &amp; resolutions match, or hardware-accelerated WebCodecs re-encoding when clips differ.
+          </div>
+        </div>
+
+        <div>
+          <label class="field-label" for="outputContainer">Output Format</label>
+          <select id="outputContainer">
+            <option value="mp4">MP4 (.mp4)</option>
+            <option value="mkv">Matroska (.mkv)</option>
+          </select>
+        </div>
+
+        <div id="reencodeOptions" style="display: none;">
+          <label class="field-label" for="targetRes">Target Resolution (Re-encode)</label>
+          <select id="targetRes">
+            <option value="auto">Auto (Match Longest / Main Video)</option>
+            <option value="1080p">1920 × 1080 (1080p)</option>
+            <option value="720p">1280 × 720 (720p)</option>
+            <option value="4k">3840 × 2160 (4K)</option>
+          </select>
+        </div>
+
+        <button id="mixBtn" class="primary mix-cta" disabled>
+          ⚡ Mix &amp; Save Video
+        </button>
+
+        <div class="progress-wrap" id="progressBox">
+          <div class="progress-top">
+            <strong id="jobStatusLabel">Mixing...</strong>
+            <span id="jobPctLabel" class="pct-label">0%</span>
+          </div>
+          <div class="progress-bar-bg">
+            <div class="progress-bar-fill" id="progressFill"></div>
+          </div>
+          <div id="jobStageLabel" class="stage-label">Preparing...</div>
+          <div class="progress-row">
+            <span id="jobSpeedLabel">Speed: --</span>
+            <span id="jobTimeLabel">Elapsed: 0s</span>
+          </div>
+          <div class="progress-row">
+            <span id="jobBytesLabel">Written: 0 MB</span>
+            <span id="jobEtaLabel">ETA: --</span>
+          </div>
+          <div id="jobError" class="job-error" style="display: none;"></div>
+          <div class="job-actions">
+            <button id="cancelBtn" class="danger" style="flex: 1; justify-content: center;">Cancel</button>
+            <a id="downloadFallbackBtn" class="download-link" style="display: none;">⬇ Save Video</a>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

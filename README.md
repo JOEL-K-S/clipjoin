@@ -1,0 +1,28 @@
+# Video Mixing Studio
+
+A **zero-install, preview-free, offline-capable** web application for concatenating multiple videos in exact order (e.g., adding an **Intro** and **Outro** to a **2-hour main video**), ready to deploy on **Vercel** with **no Python and no FFmpeg installation required**.
+
+## How It Works
+
+- **Preview-Free & Zero Upload**: Reads only container headers lazily via `BlobSource` (`file.slice()`), so 2-hour multi-GB videos load in milliseconds without consuming RAM.
+- **Direct-to-Disk Streaming**: Uses the browser's File System Access API (`showSaveFilePicker`) + Mediabunny `StreamTarget` to stream the output directly onto your disk chunk-by-chunk (no multi-GB memory buffer limits in Chrome/Edge).
+- **Auto Smart Mode**:
+  - **Lossless Packet Copy** when clips share matching codecs, resolution, and audio parameters — merges a 2-hour video at disk/stream speed with zero re-encoding.
+  - **Hardware WebCodecs Re-encode** when clips have mixed resolutions, FPS, or missing audio tracks.
+- **Offline PWA Support**: Once opened from Vercel, the Service Worker precaches the entire app so it runs **100% offline** on any system (Windows, macOS, Linux, ChromeOS).
+
+## Development & Build
+
+```bash
+npm install
+npm run dev      # Start local dev server
+npm run build    # Type-check & build production dist/ + PWA Service Worker
+```
+
+## Deploy to Vercel
+
+1. Push this folder to GitHub and import it in [Vercel](https://vercel.com), **or** run:
+   ```bash
+   npx vercel --prod
+   ```
+2. Vercel builds `dist/` automatically using `vercel.json` (`npm run build`).
