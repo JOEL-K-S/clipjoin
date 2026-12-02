@@ -24,6 +24,11 @@ let isBusy = false;
 let fallbackDownloadUrl: string | null = null;
 let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 
+let selectedMode: MixMode = 'auto';
+let selectedContainer: OutputContainer = 'mp4';
+let selectedResolution: TargetResolution = 'auto';
+let fileDragDepth = 0;
+
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing element #${id}`);
@@ -37,15 +42,15 @@ const addVideosBtn = $<HTMLButtonElement>('addVideosBtn');
 const addOutroBtn = $<HTMLButtonElement>('addOutroBtn');
 const clearBtn = $<HTMLButtonElement>('clearBtn');
 const mixBtn = $<HTMLButtonElement>('mixBtn');
-const mixModeSelect = $<HTMLSelectElement>('mixMode');
-const containerSelect = $<HTMLSelectElement>('outputContainer');
-const targetResSelect = $<HTMLSelectElement>('targetRes');
+const modeSegmented = $<HTMLDivElement>('modeSegmented');
+const containerSegmented = $<HTMLDivElement>('containerSegmented');
+const resSegmented = $<HTMLDivElement>('resSegmented');
 const reencodeOptions = $<HTMLDivElement>('reencodeOptions');
-const modeDesc = $<HTMLDivElement>('modeDesc');
+const modeDesc = $<HTMLParagraphElement>('modeDesc');
 const compatBanner = $<HTMLDivElement>('compatBanner');
 const progressBox = $<HTMLDivElement>('progressBox');
 const progressFill = $<HTMLDivElement>('progressFill');
-const jobStatusLabel = $<HTMLElement>('jobStatusLabel');
+const jobStatusLabel = $<HTMLSpanElement>('jobStatusLabel');
 const jobPctLabel = $<HTMLSpanElement>('jobPctLabel');
 const jobStageLabel = $<HTMLDivElement>('jobStageLabel');
 const jobSpeedLabel = $<HTMLSpanElement>('jobSpeedLabel');
@@ -58,6 +63,36 @@ const downloadFallbackBtn = $<HTMLAnchorElement>('downloadFallbackBtn');
 const streamBadge = $<HTMLSpanElement>('streamBadge');
 const netBadge = $<HTMLSpanElement>('netBadge');
 const installAppBtn = $<HTMLButtonElement>('installAppBtn');
+const themeToggleBtn = $<HTMLButtonElement>('themeToggleBtn');
+const dropOverlay = $<HTMLDivElement>('dropOverlay');
+
+const ICONS = {
+  check: '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="m7 10.2 2 2 4-4.2"/></svg>',
+  warn: '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2 2.6 16.2h14.8L10 3.2Z"/><path d="M10 8v4M10 14v.2"/></svg>',
+  info: '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v4.5M10 6.5v.2"/></svg>',
+  grip: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6h.1M7 10h.1M7 14h.1M13 6h.1M13 10h.1M13 14h.1"/></svg>',
+  up: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 12 10 7.5 14.5 12"/></svg>',
+  down: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 8 10 12.5 14.5 8"/></svg>',
+  close: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8"/></svg>',
+  film: '<svg class="sf empty-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/></svg>',
+};
+
+function initTheme(): void {
+  const saved = localStorage.getItem('vm-theme');
+  const preferred =
+    saved === 'light' || saved === 'dark'
+      ? saved
+      : window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light';
+  document.documentElement.dataset.theme = preferred;
+
+  themeToggleBtn.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem('vm-theme', next);
+  });
+}
 
 function fmtDuration(sec: number): string {
   const rounded = Math.max(0, Math.round(sec || 0));
@@ -74,23 +109,27 @@ function fmtSize(bytes: number): string {
   return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 }
 
+function setStatusChip(el: HTMLElement, text: string, tone: 'ok' | 'warn'): void {
+  el.className = `status-chip ${tone}`;
+  const textNode = el.querySelector('.status-text');
+  if (textNode) textNode.textContent = text;
+}
+
 function updateEnvironmentBadges(): void {
   const hasDiskStream = typeof window.showSaveFilePicker === 'function';
   if (hasDiskStream) {
-    streamBadge.textContent = 'Direct-to-Disk Streaming Ready';
-    streamBadge.className = 'pill ok';
+    setStatusChip(streamBadge, 'Disk Stream', 'ok');
+    streamBadge.title = 'Direct-to-disk streaming supported via File System Access API';
   } else {
-    streamBadge.textContent = 'In-Memory Save (Use Chrome/Edge for 2h+ files)';
-    streamBadge.className = 'pill warn';
+    setStatusChip(streamBadge, 'Memory Save', 'warn');
+    streamBadge.title = 'Use Chrome or Edge for 2h+ multi-GB direct-to-disk streaming';
   }
 
   const updateNet = () => {
     if (navigator.onLine) {
-      netBadge.textContent = 'Online (Offline Ready)';
-      netBadge.className = 'pill ok';
+      setStatusChip(netBadge, 'Offline Ready', 'ok');
     } else {
-      netBadge.textContent = 'Offline Mode Active';
-      netBadge.className = 'pill ok';
+      setStatusChip(netBadge, 'Offline Active', 'ok');
     }
   };
   updateNet();
@@ -112,13 +151,39 @@ installAppBtn.addEventListener('click', async () => {
   installAppBtn.style.display = 'none';
 });
 
+function setupSegmented<T extends string>(
+  container: HTMLElement,
+  onChange: (value: T) => void,
+): void {
+  container.addEventListener('click', (e) => {
+    if (isBusy) return;
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.seg-btn');
+    if (!btn || !btn.dataset.value) return;
+    const val = btn.dataset.value as T;
+    container.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
+      const active = b === btn;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-checked', String(active));
+    });
+    onChange(val);
+  });
+}
+
+function setSegmentedDisabled(disabled: boolean): void {
+  [modeSegmented, containerSegmented, resSegmented].forEach((group) => {
+    group.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
+      b.disabled = disabled;
+    });
+  });
+}
+
 async function appendFiles(files: File[], position: 'intro' | 'append' | 'outro'): Promise<void> {
   if (!files.length) return;
   const probed: ClipMetadata[] = [];
   const failures: string[] = [];
 
-  compatBanner.className = 'compat-box';
-  compatBanner.textContent = `Inspecting headers for ${files.length} file(s)...`;
+  compatBanner.className = 'callout';
+  compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Inspecting headers for ${files.length} file(s)…</div>`;
 
   for (const file of files) {
     try {
@@ -143,6 +208,7 @@ async function appendFiles(files: File[], position: 'intro' | 'append' | 'outro'
 
 function recomputeAndRender(): void {
   compat = clips.length > 0 ? analyzeCompatibility(clips) : null;
+  updateModeDescription();
   renderQueue();
 }
 
@@ -166,34 +232,42 @@ function renderQueue(): void {
   const totalDur = clips.reduce((acc, c) => acc + c.durationSec, 0);
   const totalSize = clips.reduce((acc, c) => acc + c.sizeBytes, 0);
 
-  $<HTMLDivElement>('statCount').textContent = String(clips.length);
-  $<HTMLDivElement>('statDuration').textContent = fmtDuration(totalDur);
-  $<HTMLDivElement>('statSize').textContent = fmtSize(totalSize);
+  $<HTMLSpanElement>('statCount').textContent = String(clips.length);
+  $<HTMLSpanElement>('statDuration').textContent = fmtDuration(totalDur);
+  $<HTMLSpanElement>('statSize').textContent = fmtSize(totalSize);
+
   clearBtn.disabled = isBusy || clips.length === 0;
   mixBtn.disabled = isBusy || clips.length < 2;
+  addIntroBtn.disabled = isBusy;
+  addVideosBtn.disabled = isBusy;
+  addOutroBtn.disabled = isBusy;
+  setSegmentedDisabled(isBusy);
 
   if (clips.length < 2) {
-    compatBanner.className = 'compat-box';
-    compatBanner.innerHTML =
-      'Add at least 2 videos (e.g., <strong>Intro</strong> + <strong>2-Hour Main</strong> + <strong>Outro</strong>) to check compatibility.';
+    compatBanner.className = 'callout';
+    compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add at least two videos—such as an <strong>Intro</strong>, your <strong>Main</strong> video, and an <strong>Outro</strong>—to inspect compatibility.</div>`;
   } else if (compat?.canPacketCopy) {
-    compatBanner.className = 'compat-box ok';
-    compatBanner.innerHTML =
-      '✅ <strong>All clips match!</strong> Ready for instant lossless packet copy (zero re-encoding, streams straight to disk).';
+    compatBanner.className = 'callout ok';
+    compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All clips match.</strong> Instant lossless packet copy is ready with zero re-encoding.</div>`;
   } else if (compat) {
-    compatBanner.className = 'compat-box warn';
-    compatBanner.innerHTML =
-      `⚠️ <strong>Format differences detected</strong> (Reference: <em>${compat.referenceName}</em>):<br>` +
-      compat.reasons.map((r) => `• ${r}`).join('<br>') +
-      '<br>Auto mode will use <strong>Hardware WebCodecs Re-encode</strong> to unify resolution/audio.';
+    const details = compat.reasons.map((r) => `• ${r}`).join('<br>');
+    compatBanner.className = 'callout warn';
+    compatBanner.innerHTML = `${ICONS.warn}<div class="callout-body"><strong>Format differences detected</strong> against <em>${compat.referenceName}</em>:<br>${details}<br>Auto mode will use hardware WebCodecs re-encoding.</div>`;
   }
 
   if (clips.length === 0) {
-    queueList.innerHTML =
-      '<div class="empty-queue">Drag &amp; drop videos anywhere in this box<br />Ideal for adding an <strong>Intro</strong> and <strong>Outro</strong> to a <strong>2-hour main video</strong>.</div>';
+    queueList.className = 'queue is-empty';
+    queueList.innerHTML = `
+      <div class="empty-state">
+        ${ICONS.film}
+        <div class="empty-title">Drop videos to assemble your sequence</div>
+        <div class="empty-sub">Add an intro, a 2-hour main video, and an outro. Files stay local and stream directly to disk.</div>
+      </div>
+    `;
     return;
   }
 
+  queueList.className = 'queue';
   const refIdx = compat ? compat.referenceIndex : -1;
   const mismatched = new Set(compat ? compat.mismatchedIndices : []);
 
@@ -232,42 +306,43 @@ function renderQueue(): void {
 
     let tags = '';
     if (clips.length >= 3 && i === 0 && i !== refIdx) {
-      tags += '<span class="role-tag role-intro">Intro</span>';
+      tags += '<span class="tag tag-intro">Intro</span>';
     }
     if (i === refIdx && clips.length > 1) {
-      tags += '<span class="role-tag role-main">Main / Ref</span>';
+      tags += '<span class="tag tag-main">Main</span>';
     }
     if (clips.length >= 3 && i === clips.length - 1 && i !== refIdx) {
-      tags += '<span class="role-tag role-outro">Outro</span>';
+      tags += '<span class="tag tag-outro">Outro</span>';
     }
     if (mismatched.has(i)) {
-      tags += '<span class="role-tag role-diff">Format Differs</span>';
+      tags += '<span class="tag tag-diff">Differs</span>';
     }
 
-    const audioTxt = c.hasAudio ? `${c.audioCodec ?? 'audio'} ${c.sampleRate ?? ''}Hz` : 'No Audio';
+    const audioTxt = c.hasAudio ? `${(c.audioCodec ?? 'audio').toUpperCase()} ${c.sampleRate ? `${Math.round(c.sampleRate / 100) / 10} kHz` : ''}` : 'Silent';
+    const codecTxt = (c.videoCodec ?? '?').toUpperCase();
 
     row.innerHTML = `
-      <div class="drag-handle" title="Drag to reorder">
-        <span>⋮⋮</span>
-        <span class="order-num">#${i + 1}</span>
+      <div class="row-leading" title="Drag to reorder">
+        ${ICONS.grip}
+        <span class="order-badge">${i + 1}</span>
       </div>
-      <div class="clip-info">
-        <div class="clip-top">
+      <div class="clip-body">
+        <div class="clip-title-line">
           <span class="clip-name"></span>
           ${tags}
         </div>
-        <div class="clip-meta">
-          <span>⏱ ${fmtDuration(c.durationSec)}</span>
-          <span>📐 ${c.width ?? '?'}×${c.height ?? '?'}</span>
-          <span>🎞 ${c.videoCodec ?? '?'} @ ${c.fps ?? '?'} fps</span>
-          <span>🔊 ${audioTxt}</span>
-          <span>💾 ${fmtSize(c.sizeBytes)}</span>
+        <div class="clip-specs">
+          <span>${fmtDuration(c.durationSec)}</span>
+          <span>${c.width ?? '?'}×${c.height ?? '?'}</span>
+          <span>${codecTxt}${c.fps ? ` · ${c.fps} fps` : ''}</span>
+          <span>${audioTxt}</span>
+          <span>${fmtSize(c.sizeBytes)}</span>
         </div>
       </div>
-      <div class="clip-actions">
-        <button class="icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move Up">↑</button>
-        <button class="icon-btn down-btn" ${i === clips.length - 1 || isBusy ? 'disabled' : ''} title="Move Down">↓</button>
-        <button class="icon-btn danger rm-btn" ${isBusy ? 'disabled' : ''} title="Remove">✕</button>
+      <div class="row-controls">
+        <button type="button" class="row-icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move up" aria-label="Move up">${ICONS.up}</button>
+        <button type="button" class="row-icon-btn down-btn" ${i === clips.length - 1 || isBusy ? 'disabled' : ''} title="Move down" aria-label="Move down">${ICONS.down}</button>
+        <button type="button" class="row-icon-btn remove rm-btn" ${isBusy ? 'disabled' : ''} title="Remove" aria-label="Remove">${ICONS.close}</button>
       </div>
     `;
 
@@ -283,19 +358,18 @@ function renderQueue(): void {
 }
 
 function updateModeDescription(): void {
-  const mode = mixModeSelect.value as MixMode;
-  if (mode === 'auto') {
+  if (selectedMode === 'auto') {
     modeDesc.textContent =
-      'Uses instant packet-level copying when codecs & resolutions match, or hardware-accelerated WebCodecs re-encoding when clips differ.';
-    reencodeOptions.style.display = compat && !compat.canPacketCopy ? 'block' : 'none';
-  } else if (mode === 'copy') {
+      'Performs instant lossless packet copy when clips match, or hardware WebCodecs re-encoding when formats differ.';
+    reencodeOptions.style.display = compat && !compat.canPacketCopy ? 'flex' : 'none';
+  } else if (selectedMode === 'copy') {
     modeDesc.textContent =
-      'Forces instant packet copy with zero re-encoding. Fastest possible, requires matching codecs, resolutions, and audio specs.';
+      'Zero re-encoding. Fastest possible merge; requires identical codecs, dimensions, and audio settings.';
     reencodeOptions.style.display = 'none';
   } else {
     modeDesc.textContent =
-      'Decodes and re-encodes every clip using hardware WebCodecs into a uniform output file.';
-    reencodeOptions.style.display = 'block';
+      'Decodes and re-encodes every clip into a unified stream at the chosen resolution.';
+    reencodeOptions.style.display = 'flex';
   }
 }
 
@@ -319,22 +393,34 @@ clearBtn.addEventListener('click', () => {
   if (isBusy) return;
   clips = [];
   compat = null;
+  updateModeDescription();
   renderQueue();
 });
 
-queueList.addEventListener('dragover', (e) => {
-  if (dragStartIndex === null && e.dataTransfer?.types.includes('Files')) {
-    e.preventDefault();
-    queueList.classList.add('file-dragover');
+// Window-wide file drag & drop
+window.addEventListener('dragenter', (e) => {
+  if (dragStartIndex === null && !isBusy && e.dataTransfer?.types.includes('Files')) {
+    fileDragDepth++;
+    dropOverlay.classList.add('visible');
   }
 });
 
-queueList.addEventListener('dragleave', () => {
-  queueList.classList.remove('file-dragover');
+window.addEventListener('dragover', (e) => {
+  if (dragStartIndex === null && !isBusy && e.dataTransfer?.types.includes('Files')) {
+    e.preventDefault();
+  }
 });
 
-queueList.addEventListener('drop', async (e) => {
-  queueList.classList.remove('file-dragover');
+window.addEventListener('dragleave', () => {
+  if (fileDragDepth > 0) {
+    fileDragDepth--;
+    if (fileDragDepth === 0) dropOverlay.classList.remove('visible');
+  }
+});
+
+window.addEventListener('drop', async (e) => {
+  fileDragDepth = 0;
+  dropOverlay.classList.remove('visible');
   if (dragStartIndex !== null || isBusy) return;
   const dropped = Array.from(e.dataTransfer?.files ?? []);
   if (dropped.length) {
@@ -343,28 +429,22 @@ queueList.addEventListener('drop', async (e) => {
   }
 });
 
-mixModeSelect.addEventListener('change', updateModeDescription);
-
 function updateProgressUI(p: MixProgress): void {
   progressFill.style.width = `${p.percent.toFixed(1)}%`;
   jobPctLabel.textContent = `${p.percent.toFixed(1)}%`;
   jobStageLabel.textContent = p.stage;
-  jobSpeedLabel.textContent = `Speed: ${p.speedMultiplier ? `${p.speedMultiplier.toFixed(1)}x` : '--'}`;
-  jobTimeLabel.textContent = `Elapsed: ${p.elapsedSec.toFixed(1)}s`;
-  jobBytesLabel.textContent = `Written: ${fmtSize(p.bytesWritten)}`;
-  jobEtaLabel.textContent = `ETA: ${p.etaSec !== null ? fmtDuration(p.etaSec) : '--'}`;
+  jobSpeedLabel.textContent = p.speedMultiplier ? `${p.speedMultiplier.toFixed(1)}×` : '--';
+  jobTimeLabel.textContent = `${p.elapsedSec.toFixed(1)}s`;
+  jobBytesLabel.textContent = fmtSize(p.bytesWritten);
+  jobEtaLabel.textContent = p.etaSec !== null ? fmtDuration(p.etaSec) : '--';
 }
 
 mixBtn.addEventListener('click', async () => {
   if (clips.length < 2 || isBusy) return;
 
-  const container = containerSelect.value as OutputContainer;
-  const mode = mixModeSelect.value as MixMode;
-  const targetResolution = targetResSelect.value as TargetResolution;
-
   const ref = clips[compat?.referenceIndex ?? 0];
   const baseName = ref.name.replace(/\.[^.]+$/, '');
-  const suggestedFileName = `${baseName}_mixed.${container}`;
+  const suggestedFileName = `${baseName}_mixed.${selectedContainer}`;
 
   let writableStream: FileSystemWritableFileStream | null = null;
   if (typeof window.showSaveFilePicker === 'function') {
@@ -372,7 +452,7 @@ mixBtn.addEventListener('click', async () => {
       const handle = await window.showSaveFilePicker({
         suggestedName: suggestedFileName,
         types: [
-          container === 'mkv'
+          selectedContainer === 'mkv'
             ? { description: 'Matroska Video', accept: { 'video/x-matroska': ['.mkv'] } }
             : { description: 'MP4 Video', accept: { 'video/mp4': ['.mp4'] } },
         ],
@@ -380,7 +460,7 @@ mixBtn.addEventListener('click', async () => {
       writableStream = await handle.createWritable();
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        return; // User cancelled Save dialog
+        return;
       }
       throw err;
     }
@@ -396,7 +476,7 @@ mixBtn.addEventListener('click', async () => {
   renderQueue();
 
   progressBox.classList.add('active');
-  jobStatusLabel.textContent = '⏳ Mixing...';
+  jobStatusLabel.textContent = 'Mixing…';
   jobError.style.display = 'none';
   downloadFallbackBtn.style.display = 'none';
   cancelBtn.style.display = 'inline-flex';
@@ -405,9 +485,9 @@ mixBtn.addEventListener('click', async () => {
   try {
     const result = await mixVideos({
       clips,
-      mode,
-      container,
-      targetResolution,
+      mode: selectedMode,
+      container: selectedContainer,
+      targetResolution: selectedResolution,
       suggestedFileName,
       writableStream,
       signal: activeAbort.signal,
@@ -415,7 +495,7 @@ mixBtn.addEventListener('click', async () => {
     });
 
     cancelBtn.style.display = 'none';
-    jobStatusLabel.textContent = `✅ Done (${result.usedMode === 'copy' ? 'Lossless Copy' : 'Re-encoded'} • ${fmtSize(result.bytesWritten)})`;
+    jobStatusLabel.textContent = `Completed · ${result.usedMode === 'copy' ? 'Lossless' : 'Re-encoded'}`;
 
     if (result.blob) {
       fallbackDownloadUrl = URL.createObjectURL(result.blob);
@@ -427,10 +507,10 @@ mixBtn.addEventListener('click', async () => {
   } catch (err) {
     cancelBtn.style.display = 'none';
     if (err instanceof DOMException && err.name === 'AbortError') {
-      jobStatusLabel.textContent = '🛑 Cancelled';
-      jobStageLabel.textContent = 'Mixing cancelled.';
+      jobStatusLabel.textContent = 'Cancelled';
+      jobStageLabel.textContent = 'Mixing was cancelled.';
     } else {
-      jobStatusLabel.textContent = '❌ Failed';
+      jobStatusLabel.textContent = 'Export Failed';
       jobError.style.display = 'block';
       jobError.textContent = err instanceof Error ? err.message : String(err);
     }
@@ -447,6 +527,18 @@ cancelBtn.addEventListener('click', () => {
   activeAbort.abort();
 });
 
+setupSegmented<MixMode>(modeSegmented, (val) => {
+  selectedMode = val;
+  updateModeDescription();
+});
+setupSegmented<OutputContainer>(containerSegmented, (val) => {
+  selectedContainer = val;
+});
+setupSegmented<TargetResolution>(resSegmented, (val) => {
+  selectedResolution = val;
+});
+
+initTheme();
 updateEnvironmentBadges();
 updateModeDescription();
 renderQueue();
