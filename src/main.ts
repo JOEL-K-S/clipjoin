@@ -1,6 +1,7 @@
 import './styles.css';
 import { buildChapters, formatYouTubeChapters, youTubeChapterWarnings } from './chapters';
 import { losslessPartStarts } from './engine/keyframes';
+import { buildBatchJobs, summarizeBatch, uniqueFileName, type BatchOutcome } from './batch';
 import { chooseMixPlan, describeExportPlan, preflightMix } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
@@ -79,6 +80,8 @@ import {
   chaptersText,
   chaptersWarn,
   copyChaptersBtn,
+  batchBtn,
+  batchInput,
   matchLoudnessHint,
   matchLoudnessInput,
   planBadge,
@@ -848,6 +851,7 @@ function renderQueue(): void {
   clearBtn.disabled = isBusy || clips.length === 0;
   mixBtn.disabled = isBusy || clips.length < 2;
   addIntroBtn.disabled = isBusy;
+  batchBtn.disabled = isBusy;
   addVideosBtn.disabled = isBusy;
   addOutroBtn.disabled = isBusy;
   applyPinnedBtn.disabled = isBusy || (!pinnedSummary.intro && !pinnedSummary.outro);
@@ -1316,6 +1320,7 @@ function runMixInWorker(
   saveHandle: FileSystemFileHandle | null,
   suggestedFileName: string,
   onWorkerActive: () => void,
+  jobClips: ClipMetadata[] = expandClipRanges(clips),
 ): Promise<{
   usedMode: UsedMode;
   fileName: string;
@@ -1363,7 +1368,7 @@ function runMixInWorker(
 
     const payload: WorkerStartMessage = {
       type: 'start',
-      clips: expandClipRanges(clips),
+      clips: jobClips,
       mode: selectedMode,
       container: selectedContainer,
       targetResolution: selectedResolution,
@@ -1603,6 +1608,188 @@ mixBtn.addEventListener('click', async () => {
  * with a 0-byte "video". Files with content (e.g. an overwritten original that the
  * aborted write left intact) are never touched.
  */
+// ---------- Batch: the saved intro/outro around many main videos ----------
+
+interface DirectoryPickerWindow {
+  showDirectoryPicker?: (options?: {
+    mode?: 'read' | 'readwrite';
+    id?: string;
+  }) => Promise<FileSystemDirectoryHandle>;
+}
+
+batchBtn.addEventListener('click', async () => {
+  if (isBusy) return;
+  const [introSaved, outroSaved] = await Promise.all([
+    loadPinnedSlot('intro', profileState.active),
+    loadPinnedSlot('outro', profileState.active),
+  ]);
+  if (!introSaved && !outroSaved) {
+    alert(
+      `Batch export puts the saved intro and outro of the "${profileState.active}" profile around each video you pick.\n\nSave an intro or outro first: add it, then use the pin button on the clip.`,
+    );
+    return;
+  }
+  batchInput.value = '';
+  batchInput.click();
+});
+
+batchInput.addEventListener('change', () => {
+  const files = Array.from(batchInput.files ?? []);
+  batchInput.value = '';
+  if (files.length) void runBatch(files);
+});
+
+async function runBatch(files: File[]): Promise<void> {
+  if (isBusy) return;
+  // Pick where to save first, while the click still counts as a user gesture.
+  let dir: FileSystemDirectoryHandle | null = null;
+  const picker = (window as unknown as DirectoryPickerWindow).showDirectoryPicker;
+  if (typeof picker === 'function') {
+    try {
+      dir = await picker.call(window, { mode: 'readwrite', id: 'clipjoin-batch' });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      void logError('batch_dir_picker_error', err, 'showDirectoryPicker');
+      dir = null; // fall back to downloads
+    }
+  }
+
+  const jobStart = performance.now();
+  isBusy = true;
+  renderQueue();
+  await acquireWakeLock();
+  progressBox.classList.add('active');
+  chaptersBox.style.display = 'none';
+  jobError.style.display = 'none';
+  downloadFallbackBtn.style.display = 'none';
+  cancelBtn.style.display = 'inline-flex';
+  cancelBtn.disabled = false;
+  jobStatusLabel.textContent = 'Batch · reading files…';
+
+  const outcomes: BatchOutcome[] = [];
+  let cancelled = false;
+  const taken = new Set<string>();
+  const stamp = Date.now();
+  try {
+    const introSaved = await loadPinnedSlot('intro', profileState.active);
+    const outroSaved = await loadPinnedSlot('outro', profileState.active);
+    const intro = introSaved
+      ? await probeVideoFile(introSaved.file, `batch-intro-${stamp}`, introSaved.fileHandle)
+      : null;
+    const outro = outroSaved
+      ? await probeVideoFile(outroSaved.file, `batch-outro-${stamp}`, outroSaved.fileHandle)
+      : null;
+
+    for (let k = 0; k < files.length; k++) {
+      if (cancelBtn.disabled) {
+        cancelled = true;
+        break;
+      }
+      const file = files[k];
+      jobStatusLabel.textContent = `Batch ${k + 1}/${files.length} · ${file.name}`;
+      let fileName = file.name;
+      let handle: FileSystemFileHandle | null = null;
+      try {
+        const main = await probeVideoFile(file, `batch-${stamp}-${k}`);
+        const [job] = buildBatchJobs([main], intro, outro);
+        fileName = uniqueFileName(
+          applyNamingTemplate(
+            activeProfile().template,
+            {
+              main: main.name,
+              intro: intro?.name ?? null,
+              outro: outro?.name ?? null,
+              profile: profileState.active,
+              date: new Date(),
+              clips: job.clips.length,
+            },
+            selectedContainer,
+          ),
+          taken,
+        );
+        const jobCompat = analyzeCompatibility(job.clips);
+        const problem = preflightMix(job.clips, selectedMode, jobCompat, matchLoudnessActive());
+        if (problem) throw new Error(problem);
+
+        if (dir) {
+          // Never overwrite a file that is already in the folder.
+          while (
+            await dir.getFileHandle(fileName).then(
+              () => true,
+              () => false,
+            )
+          )
+            fileName = uniqueFileName(fileName, taken);
+          handle = await dir.getFileHandle(fileName, { create: true });
+        }
+        lastTrackedProgress = null;
+        const result = await runMixInWorker(handle, fileName, () => undefined, job.clips);
+        activeWorker?.terminate();
+        activeWorker = null;
+        if (!handle && result.blob) downloadBlob(result.blob, fileName);
+        outcomes.push({ name: fileName, ok: true });
+      } catch (err) {
+        activeWorker?.terminate();
+        activeWorker = null;
+        if (handle) await removeEmptyOutput(handle);
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          cancelled = true;
+          break;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        outcomes.push({ name: fileName, ok: false, message });
+        void logError('batch_item_error', err, 'runBatch', { fileName: file.name });
+      }
+    }
+  } catch (err) {
+    outcomes.push({
+      name: 'intro/outro',
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    cancelBtn.style.display = 'none';
+    jobStatusLabel.textContent = summarizeBatch(outcomes, cancelled);
+    const pct = files.length ? (outcomes.length / files.length) * 100 : 0;
+    progressFill.style.width = `${pct.toFixed(1)}%`;
+    jobPctLabel.textContent = `${outcomes.length}/${files.length}`;
+    jobStageLabel.textContent = dir
+      ? `Saved to the "${dir.name}" folder.`
+      : 'Saved to your Downloads folder.';
+    const failed = outcomes.filter((o) => !o.ok);
+    if (failed.length) {
+      jobError.style.display = 'block';
+      jobError.textContent = failed.map((o) => `${o.name}: ${o.message}`).join('\n');
+    }
+    isBusy = false;
+    await releaseWakeLock();
+    renderQueue();
+    void logEvent({
+      event: 'batch_done',
+      timings: { totalWallMs: Math.round(performance.now() - jobStart), fileCount: files.length },
+      context: {
+        saved: outcomes.filter((o) => o.ok).length,
+        failed: failed.length,
+        cancelled,
+        toFolder: Boolean(dir),
+        mode: selectedMode,
+        container: selectedContainer,
+      },
+    });
+  }
+}
+
+function downloadBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 async function removeEmptyOutput(handle: FileSystemFileHandle): Promise<void> {
   try {
     const file = await handle.getFile();

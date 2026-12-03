@@ -1462,3 +1462,12 @@ input.trim-input.name-template-input {
 .plan-badge.is-audio .plan-dot {
   background: linear-gradient(90deg, var(--green) 50%, var(--orange) 50%);
 }
+
+/* Batch export */
+.btn-batch {
+  width: 100%;
+  justify-content: center;
+}
+.job-error {
+  white-space: pre-line;
+}
