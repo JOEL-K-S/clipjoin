@@ -15,6 +15,7 @@ import {
   throwIfAborted,
 } from './engine/common';
 import { runPacketCopy } from './engine/packetCopy';
+import { preflightMix } from './engine/preflight';
 import { runWebCodecsReencode } from './engine/reencode';
 import type {
   ClipMetadata,
@@ -81,6 +82,8 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   let bytesWritten = 0;
 
   const compat = analyzeCompatibility(clips);
+  const preflightError = preflightMix(clips, mode, compat);
+  if (preflightError) throw new Error(preflightError);
   const useMode: 'copy' | 'reencode' =
     mode === 'copy'
       ? 'copy'

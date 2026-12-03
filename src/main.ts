@@ -1,4 +1,5 @@
 import './styles.css';
+import { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
@@ -64,6 +65,7 @@ import {
 } from './ui/dom';
 import { updateEnvironmentBadges } from './ui/environment';
 import { clipTrimmedDuration, escapeHtml, fmtDuration, fmtSize, fmtTimestampInput, isClipTrimmed, parseTimestampInput } from './ui/format';
+import { expandClipRanges, getRanges, setRanges, suggestNextRange } from './trimRanges';
 import { ICONS } from './ui/icons';
 import { initInstallPrompt } from './ui/installPrompt';
 import { initLogsModal } from './ui/logsModal';
@@ -549,6 +551,8 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
 
       const freshClip = await probeVideoFile(normalizedFile, targetClip.id);
       freshClip.normalizedTargetKey = buildNormTargetKey(reference);
+      // The converted file has the same timeline, so keep the user's trim parts.
+      setRanges(freshClip, getRanges(targetClip));
       clips[idx] = freshClip;
 
       void logEvent({
@@ -831,39 +835,64 @@ function renderQueue(): void {
     if (trimOpen) {
       const drawer = document.createElement('div');
       drawer.className = 'trim-drawer';
+      const ranges = getRanges(c);
+      const dis = isBusy ? 'disabled' : '';
+      const rangeRows = ranges
+        .map(
+          (r, k) => `
+        <div class="trim-range" data-range="${k}">
+          <span class="trim-range-label">Part ${k + 1}</span>
+          <label class="trim-field">
+            <span>Start</span>
+            <input type="text" class="trim-input trim-start-input" value="${fmtTimestampInput(r.start)}" ${dis} />
+          </label>
+          <label class="trim-field">
+            <span>End</span>
+            <input type="text" class="trim-input trim-end-input" value="${fmtTimestampInput(r.end)}" ${dis} />
+          </label>
+          ${
+            ranges.length > 1
+              ? `<button type="button" class="row-icon-btn trim-range-remove" ${dis} title="Remove part ${k + 1}" aria-label="Remove part ${k + 1}">${ICONS.close}</button>`
+              : ''
+          }
+        </div>`,
+        )
+        .join('');
+      const canAdd = !isBusy && suggestNextRange(c) !== null;
       drawer.innerHTML = `
-        <label class="trim-field">
-          <span>Start</span>
-          <input type="text" class="trim-input trim-start-input" value="${fmtTimestampInput(c.trimStart)}" ${isBusy ? 'disabled' : ''} />
-        </label>
-        <label class="trim-field">
-          <span>End</span>
-          <input type="text" class="trim-input trim-end-input" value="${fmtTimestampInput(c.trimEnd)}" ${isBusy ? 'disabled' : ''} />
-        </label>
-        <span class="trim-summary">Keeping ${fmtDuration(trimmedDur)} of ${fmtDuration(c.durationSec)}</span>
-        <button type="button" class="trim-reset-btn" ${isBusy || !trimmed ? 'disabled' : ''}>Reset</button>
+        <div class="trim-ranges">${rangeRows}</div>
+        <div class="trim-actions">
+          <button type="button" class="trim-add-btn" ${canAdd ? '' : 'disabled'} title="Keep another part of this clip">+ Add part</button>
+          <span class="trim-summary">Keeping ${fmtDuration(trimmedDur)} of ${fmtDuration(c.durationSec)}${
+            ranges.length > 1 ? ` in ${ranges.length} parts` : ''
+          }</span>
+          <button type="button" class="trim-reset-btn" ${isBusy || !trimmed ? 'disabled' : ''}>Reset</button>
+        </div>
       `;
 
-      const startInput = drawer.querySelector('.trim-start-input') as HTMLInputElement;
-      const endInput = drawer.querySelector('.trim-end-input') as HTMLInputElement;
-      const resetBtn = drawer.querySelector('.trim-reset-btn') as HTMLButtonElement;
-
       const commitTrim = () => {
-        const nextStart = Math.min(
-          Math.max(0, parseTimestampInput(startInput.value, c.trimStart)),
-          Math.max(0, c.durationSec - 0.1),
-        );
-        const nextEnd = Math.min(
-          c.durationSec,
-          Math.max(nextStart + 0.1, parseTimestampInput(endInput.value, c.trimEnd)),
-        );
-        c.trimStart = nextStart;
-        c.trimEnd = nextEnd;
+        const next = Array.from(drawer.querySelectorAll<HTMLDivElement>('.trim-range')).map((el, k) => {
+          const startInput = el.querySelector('.trim-start-input') as HTMLInputElement;
+          const endInput = el.querySelector('.trim-end-input') as HTMLInputElement;
+          const start = parseTimestampInput(startInput.value, ranges[k].start);
+          const end = parseTimestampInput(endInput.value, ranges[k].end);
+          return { start, end: Math.max(end, start + 0.1) };
+        });
+        setRanges(c, next);
         recomputeAndRender();
       };
 
-      [startInput, endInput].forEach((input) => {
-        input.addEventListener('change', commitTrim);
+      // Commit when focus leaves the trim box (or on Enter), not on every field's
+      // change event: re-rendering between Start and End would steal the user's focus.
+      drawer.addEventListener('focusout', (ev) => {
+        const next = ev.relatedTarget as Node | null;
+        if (next && drawer.contains(next)) return;
+        const edited = Array.from(drawer.querySelectorAll<HTMLInputElement>('.trim-input')).some(
+          (el) => el.value !== el.defaultValue,
+        );
+        if (edited) commitTrim();
+      });
+      drawer.querySelectorAll<HTMLInputElement>('.trim-input').forEach((input) => {
         input.addEventListener('keydown', (ev) => {
           if (ev.key === 'Enter') {
             ev.preventDefault();
@@ -872,9 +901,26 @@ function renderQueue(): void {
         });
       });
 
-      resetBtn.addEventListener('click', () => {
-        c.trimStart = 0;
-        c.trimEnd = c.durationSec;
+      drawer.querySelectorAll<HTMLButtonElement>('.trim-range-remove').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const k = Number((btn.closest('.trim-range') as HTMLElement).dataset.range);
+          setRanges(
+            c,
+            ranges.filter((_, idx) => idx !== k),
+          );
+          recomputeAndRender();
+        });
+      });
+
+      (drawer.querySelector('.trim-add-btn') as HTMLButtonElement).addEventListener('click', () => {
+        const extra = suggestNextRange(c);
+        if (!extra) return;
+        setRanges(c, [...ranges, extra]);
+        recomputeAndRender();
+      });
+
+      (drawer.querySelector('.trim-reset-btn') as HTMLButtonElement).addEventListener('click', () => {
+        setRanges(c, [{ start: 0, end: c.durationSec }]);
         recomputeAndRender();
       });
 
@@ -1057,7 +1103,7 @@ function runMixInWorker(
 
     const payload: WorkerStartMessage = {
       type: 'start',
-      clips,
+      clips: expandClipRanges(clips),
       mode: selectedMode,
       container: selectedContainer,
       targetResolution: selectedResolution,
@@ -1077,6 +1123,20 @@ function runMixInWorker(
 
 mixBtn.addEventListener('click', async () => {
   if (clips.length < 2 || isBusy) return;
+
+  // Refuse jobs that can't succeed before the save dialog creates an output file.
+  const jobClips = expandClipRanges(clips);
+  const preflightError = preflightMix(jobClips, selectedMode, analyzeCompatibility(jobClips));
+  if (preflightError) {
+    progressBox.classList.add('active');
+    jobStatusLabel.textContent = 'Cannot Export';
+    jobStageLabel.textContent = '';
+    jobError.style.display = 'block';
+    jobError.textContent = preflightError;
+    cancelBtn.style.display = 'none';
+    downloadFallbackBtn.style.display = 'none';
+    return;
+  }
 
   const ref = clips[compat?.referenceIndex ?? 0];
   const baseName = ref.name.replace(/\.[^.]+$/, '');
@@ -1171,7 +1231,7 @@ mixBtn.addEventListener('click', async () => {
       activeAbort = new AbortController();
       const writableStream = saveHandle ? await saveHandle.createWritable() : null;
       const result = await mixVideos({
-        clips,
+        clips: expandClipRanges(clips),
         mode: selectedMode,
         container: selectedContainer,
         targetResolution: selectedResolution,
@@ -1262,10 +1322,31 @@ mixBtn.addEventListener('click', async () => {
     activeWorker = null;
     activeAbort = null;
     isBusy = false;
+    if (saveHandle && !/^Completed/.test(jobStatusLabel.textContent ?? '')) {
+      await removeEmptyOutput(saveHandle);
+    }
     await releaseWakeLock();
     renderQueue();
   }
 });
+
+/**
+ * The save dialog creates the output file up front. If the job then fails or is
+ * cancelled before anything is written, delete that empty file so users aren't left
+ * with a 0-byte "video". Files with content (e.g. an overwritten original that the
+ * aborted write left intact) are never touched.
+ */
+async function removeEmptyOutput(handle: FileSystemFileHandle): Promise<void> {
+  try {
+    const file = await handle.getFile();
+    const removable = handle as FileSystemFileHandle & { remove?: () => Promise<void> };
+    if (file.size === 0 && typeof removable.remove === 'function') {
+      await removable.remove();
+    }
+  } catch {
+    // Best effort only
+  }
+}
 
 cancelBtn.addEventListener('click', () => {
   cancelBtn.disabled = true;

@@ -900,9 +900,49 @@ button:disabled {
   padding-top: 0.65rem;
   border-top: 1px solid var(--border);
   display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.trim-ranges {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.trim-range,
+.trim-actions {
+  display: flex;
   align-items: center;
   gap: 0.7rem;
   flex-wrap: wrap;
+}
+
+.trim-range-label {
+  min-width: 3.2rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.trim-add-btn {
+  background: none;
+  border: 1px dashed var(--border-strong);
+  color: var(--blue);
+  font-size: 0.76rem;
+  font-weight: 550;
+  cursor: pointer;
+  padding: 0.25rem 0.6rem;
+  border-radius: 6px;
+}
+
+.trim-add-btn:hover:not(:disabled) {
+  background: var(--blue-tint);
+}
+
+.trim-add-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .trim-field {
