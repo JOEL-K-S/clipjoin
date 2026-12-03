@@ -8,7 +8,7 @@ import {
   Output,
 } from 'mediabunny';
 import { effectiveClipDuration, throwIfAborted } from './common';
-import type { ClipMetadata } from '../types';
+import type { ClipMetadata, MixSegment } from '../types';
 
 export async function runPacketCopy(
   clips: ClipMetadata[],
@@ -17,7 +17,7 @@ export async function runPacketCopy(
   totalDuration: number,
   signal: AbortSignal | undefined,
   report: (pct: number, stage: string, processedSec: number) => void,
-): Promise<void> {
+): Promise<MixSegment[]> {
   const refClip = clips[refIndex] ?? clips[0];
   const headInput = new Input({
     formats: ALL_FORMATS,
@@ -73,9 +73,11 @@ export async function runPacketCopy(
   let sentAudioMeta = false;
   let lastReportTs = 0;
 
+  const segments: MixSegment[] = [];
   for (let i = 0; i < clips.length; i++) {
     throwIfAborted(signal);
     const clip = clips[i];
+    const segmentStart = clipOffset;
     const trimStart = Math.max(0, clip.trimStart || 0);
     const trimEnd = Math.min(clip.durationSec, clip.trimEnd > 0 ? clip.trimEnd : clip.durationSec);
     const clipEffDur = effectiveClipDuration(clip);
@@ -171,6 +173,7 @@ export async function runPacketCopy(
 
       await Promise.all([pumpVideo(), pumpAudio()]);
       clipOffset = Math.max(maxVideoEnd, maxAudioEnd, clipOffset + clipEffDur);
+      segments.push({ clipId: clip.id, startSec: segmentStart, endSec: clipOffset });
     } finally {
       input.dispose();
     }
@@ -178,4 +181,5 @@ export async function runPacketCopy(
 
   videoSource.close();
   audioSource?.close();
+  return segments;
 }

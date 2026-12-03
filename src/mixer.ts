@@ -23,6 +23,7 @@ import type {
   TelemetryCallback,
   MixProgress,
   MixResult,
+  MixSegment,
   OutputContainer,
   QualityPreset,
   TargetFps,
@@ -113,6 +114,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
       : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' });
 
   const output = new Output({ format, target });
+  let segments: MixSegment[] = [];
 
   try {
     if (useMode === 'copy') {
@@ -127,7 +129,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
           container,
         },
       });
-      await runPacketCopy(
+      segments = await runPacketCopy(
         clips,
         compat.referenceIndex,
         output,
@@ -136,7 +138,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         (pct, stage, processedSec) => emitProgress('copying', pct, stage, processedSec),
       );
     } else {
-      await runWebCodecsReencode(
+      segments = await runWebCodecsReencode(
         clips,
         clips[compat.referenceIndex] ?? clips[0],
         targetResolution,
@@ -175,6 +177,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         elapsedSec,
         blob,
         streamedToDisk: false,
+        segments,
       };
     }
 
@@ -184,6 +187,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
       bytesWritten,
       elapsedSec,
       streamedToDisk: true,
+      segments,
     };
   } catch (err) {
     try {

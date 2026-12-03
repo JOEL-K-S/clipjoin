@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { preflightMix } from '../src/engine/preflight';
+import { describeExportPlan, preflightMix } from '../src/engine/preflight';
 import { analyzeCompatibility } from '../src/probe';
 import { makeClip } from './helpers';
 
@@ -36,5 +36,22 @@ describe('preflightMix', () => {
 
   it('needs at least two clips', () => {
     expect(preflightMix([makeClip()], 'auto', analyzeCompatibility([makeClip()]))).toMatch(/at least 2/);
+  });
+});
+
+describe('describeExportPlan', () => {
+  const matched = [makeClip({ name: 'a.mp4' }), makeClip({ name: 'b.mp4', durationSec: 60 })];
+  const mismatched = [
+    makeClip({ name: 'main.mp4', durationSec: 60 }),
+    makeClip({ name: 'small.mp4', width: 640, height: 360 }),
+  ];
+
+  it('labels lossless, forced re-encode and needed re-encode', () => {
+    expect(describeExportPlan('auto', analyzeCompatibility(matched)).label).toBe('Instant lossless');
+    expect(describeExportPlan('reencode', analyzeCompatibility(matched)).kind).toBe('reencode');
+    const plan = describeExportPlan('auto', analyzeCompatibility(mismatched));
+    expect(plan.label).toBe('Full re-encode needed');
+    expect(plan.detail).toMatch(/^small\.mp4: .*resolution/);
+    expect(describeExportPlan('copy', analyzeCompatibility(mismatched)).label).toBe('Lossless not possible');
   });
 });

@@ -57,6 +57,13 @@ export const closeLogsBtn = $<HTMLButtonElement>('closeLogsBtn');
 export const installAppBtn = $<HTMLButtonElement>('installAppBtn');
 export const themeToggleBtn = $<HTMLButtonElement>('themeToggleBtn');
 export const dropOverlay = $<HTMLDivElement>('dropOverlay');
+export const planBadge = $<HTMLDivElement>('planBadge');
+export const planLabel = $<HTMLElement>('planLabel');
+export const planDetail = $<HTMLSpanElement>('planDetail');
+export const chaptersBox = $<HTMLDivElement>('chaptersBox');
+export const chaptersText = $<HTMLPreElement>('chaptersText');
+export const chaptersWarn = $<HTMLDivElement>('chaptersWarn');
+export const copyChaptersBtn = $<HTMLButtonElement>('copyChaptersBtn');
 
 export function setStatusChip(el: HTMLElement, text: string, tone: 'ok' | 'warn'): void {
   el.className = `status-chip ${tone}`;

@@ -3,6 +3,7 @@ import type {
   ClipMetadata,
   MixMode,
   MixProgress,
+  MixSegment,
   OutputContainer,
   QualityPreset,
   TargetFps,
@@ -50,6 +51,7 @@ export type WorkerOutboundMessage =
       bytesWritten: number;
       elapsedSec: number;
       streamedToDisk: boolean;
+      segments?: MixSegment[];
       buffer?: ArrayBuffer;
       mimeType?: string;
     }
@@ -196,6 +198,7 @@ self.addEventListener(
           bytesWritten: result.bytesWritten,
           elapsedSec: result.elapsedSec,
           streamedToDisk: result.streamedToDisk,
+          segments: result.segments,
           buffer,
           mimeType: result.blob.type,
         };
@@ -208,6 +211,7 @@ self.addEventListener(
           bytesWritten: result.bytesWritten,
           elapsedSec: result.elapsedSec,
           streamedToDisk: result.streamedToDisk,
+          segments: result.segments,
         };
         self.postMessage(payload);
       }

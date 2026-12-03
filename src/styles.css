@@ -760,6 +760,80 @@ button:disabled {
   gap: 0.5rem;
 }
 
+/* ---------- Chapters ---------- */
+.chapters-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-grouped);
+  border: 1px solid var(--border);
+}
+
+.chapters-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.chapters-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.chapters-copy {
+  font-size: 0.74rem;
+  padding: 0.2rem 0.55rem;
+}
+
+.chapters-text {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  user-select: all;
+}
+
+.chapters-warn {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+/* ---------- Export Plan Badge ---------- */
+.plan-badge {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  background: var(--green-tint);
+}
+
+.plan-badge.is-reencode {
+  background: var(--orange-tint);
+}
+
+.plan-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-top: 0.35rem;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+.plan-badge.is-reencode .plan-dot {
+  background: var(--orange);
+}
+
+#planDetail {
+  color: var(--text-secondary);
+}
+
 /* ---------- Full-Window Drop Overlay ---------- */
 .drop-overlay {
   position: fixed;
@@ -923,6 +997,11 @@ button:disabled {
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--text-secondary);
+}
+
+.trim-snap-hint {
+  font-size: 0.72rem;
+  color: var(--orange);
 }
 
 .trim-add-btn {
