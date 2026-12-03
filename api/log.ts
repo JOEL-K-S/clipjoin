@@ -35,7 +35,7 @@ function safeStr(val: unknown, maxLen = 400): string | null {
 }
 
 /** Constant-time string comparison so the admin token can't be guessed byte by byte. */
-function safeEqual(a: string, b: string): boolean {
+export function safeEqual(a: string, b: string): boolean {
   let diff = a.length ^ b.length;
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
@@ -48,7 +48,7 @@ function safeEqual(a: string, b: string): boolean {
  * Strip markdown/HTML control characters and break @mentions so it can't ping people,
  * inject links, or escape code spans.
  */
-function neutralize(text: string | null | undefined, maxLen = 300): string {
+export function neutralize(text: string | null | undefined, maxLen = 300): string {
   if (!text) return '';
   return text
     .replace(/[`<>\[\]|*_~]/g, ' ')
@@ -137,7 +137,7 @@ async function notifyErrorWebhook(entry: {
   });
 }
 
-function errorFingerprint(
+export function errorFingerprint(
   event: string,
   err: { name: string | null; message: string | null } | null,
 ): string {

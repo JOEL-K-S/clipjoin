@@ -79,3 +79,14 @@ export interface MixResult {
   blob?: Blob;
   streamedToDisk: boolean;
 }
+
+/** Structured telemetry emitted by the mixing engine (main thread or worker). */
+export interface TelemetryPayload {
+  event: string;
+  level?: 'info' | 'warn' | 'error';
+  timings?: Record<string, number | string | boolean | null>;
+  context?: Record<string, unknown>;
+  error?: unknown;
+}
+
+export type TelemetryCallback = (payload: TelemetryPayload) => void;

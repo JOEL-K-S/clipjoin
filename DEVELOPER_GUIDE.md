@@ -51,30 +51,43 @@ ClipJoin started from a clear workflow problem: **joining an Intro, a long 2-hou
 ## 2. Repository Structure
 
 ```text
+├── .github/workflows/ci.yml  # Build, typecheck, tests & audit on every PR and push to main
 ├── api/
-│   └── log.ts               # Vercel Node serverless endpoint for IP/geo, timing, & error telemetry
-├── public/
-│   ├── icon.svg             # App & PWA maskable vector icon
-│   ├── robots.txt           # Search crawler rules pointing to sitemap.xml
-│   └── sitemap.xml          # Single-page sitemap for https://clipjoin-video.vercel.app/
+│   ├── log.ts               # Vercel Node serverless endpoint for telemetry (sanitized GitHub issues, webhook, Upstash/Axiom)
+│   └── tsconfig.json        # Strict type-check config for the API
+├── public/                  # icon.svg, robots.txt, sitemap.xml
 ├── src/
+│   ├── main.ts              # App state, queue rendering, normalize/mix orchestration, worker lifecycle
+│   ├── mixer.ts             # Engine entry points: mixVideos() and normalizeClipToReference()
+│   ├── engine/
+│   │   ├── audio.ts         # Pure-TS PCM resampler / channel mixer and silence generator
+│   │   ├── common.ts        # Shared engine helpers: target res/fps, quality, codec matching, abort, progress
+│   │   ├── packetCopy.ts    # Lossless packet-copy concatenation
+│   │   └── reencode.ts      # WebCodecs decode → CFR pacing → encode path
+│   ├── ui/
+│   │   ├── dom.ts           # Typed element lookups and status chips
+│   │   ├── environment.ts   # Disk-stream / offline / GPU badges and session_start event
+│   │   ├── format.ts        # Duration, size, timestamp and HTML-escape helpers
+│   │   ├── icons.ts         # Inline SVG icons
+│   │   ├── installPrompt.ts # PWA install button
+│   │   ├── logsModal.ts     # Diagnostics (Logs) modal
+│   │   ├── theme.ts         # Light/dark toggle
+│   │   └── wakeLock.ts      # Screen Wake Lock during long jobs
 │   ├── gpu.ts               # GPU adapter detection (WebGPU/WebGL) & hardware codec probing
-│   ├── main.ts              # UI orchestration, drag/drop, trim/pin handlers, diagnostics modal, worker lifecycle
-│   ├── mixer.ts             # Core engine: packet copy, WebCodecs re-encode, CFR pacing, audio resampling, clip normalize
 │   ├── probe.ts             # Lazy header probing (BlobSource) & duration-ranked compatibility analysis
 │   ├── storage.ts           # IndexedDB persistence for pinned default Intro/Outro handles/files
-│   ├── styles.css           # Apple HIG Light/Dark design system tokens & component styles
-│   ├── telemetry.ts         # Global error capture, localStorage diagnostics ring buffer (250 entries), & /api/log sync
-│   ├── types.ts             # Shared TypeScript interfaces & presets across main thread and worker
-│   ├── vite-env.d.ts        # File System Access API TypeScript augmentations (showOpenFilePicker, etc.)
+│   ├── styles.css           # Light/Dark design tokens & component styles
+│   ├── telemetry.ts         # Diagnostics ring buffer, /api/log sync, file-name redaction
+│   ├── types.ts             # Shared TypeScript types across main thread and worker
+│   ├── vite-env.d.ts        # File System Access API TypeScript augmentations
 │   └── worker.ts            # Dedicated Web Worker for off-thread mixing & clip normalization
+├── tests/                   # Vitest unit tests (formatting, compatibility, engine helpers, redaction, API sanitizers)
 ├── index.html               # Semantic layout, SEO metadata, JSON-LD schema, inspector, & modals
-├── package.json             # Dependencies (mediabunny, vite, vite-plugin-pwa, typescript, turbo)
-├── tsconfig.json            # Strict ES2022 bundler config (`include: ["src"]`)
+├── package.json             # Scripts: dev, build, typecheck, test, preview
+├── tsconfig.json            # Strict ES2022 bundler config for src/
 ├── turbo.json               # Turborepo task cache (`build` -> `dist/**`)
 ├── vercel.json              # Build/output config & `no-cache` header for `/sw.js`
-├── vite.config.ts           # Vite + VitePWA Workbox config (`navigateFallbackDenylist: [/^\/api\//]`)
-└── README.md                # Public project summary & setup commands
+└── vite.config.ts           # Vite + VitePWA Workbox config
 ```
 
 > **Local Folder Note:** The repository folder on this workstation is still named `video-mixing` due to an open IDE handle during folder rename; GitHub remote (`JOEL-K-S/clipjoin.git`), `package.json` (`clipjoin`), Vercel project (`clipjoin`), and live domain (`clipjoin-video.vercel.app`) all use ClipJoin.
