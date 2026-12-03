@@ -212,13 +212,21 @@
           <button type="button" class="seg-btn is-active" data-value="mp4" aria-checked="true">MP4</button>
           <button type="button" class="seg-btn" data-value="mkv" aria-checked="false">MKV</button>
         </div>
+      </div>
+
+      <div class="control-group">
+        <label class="check-row" for="matchLoudnessInput">
+          <input id="matchLoudnessInput" type="checkbox" />
+          <span>Match audio levels</span>
+        </label>
+        <span id="matchLoudnessHint" class="name-template-help">Evens out quiet and loud clips. Video stays lossless when it can; only the audio is re-encoded.</span>
+      </div>
 
       <div class="control-group">
         <label class="control-label" for="nameTemplateInput">File name</label>
         <input id="nameTemplateInput" class="trim-input name-template-input" type="text" spellcheck="false" />
         <span class="name-template-help">Tokens: {main} {intro} {outro} {profile} {date} {time} {clips}. Saved per profile.</span>
         <span class="name-template-preview">→ <span id="namePreview"></span></span>
-      </div>
       </div>
 
       <div class="control-group" id="reencodeOptions" style="display: none;">

@@ -4,6 +4,8 @@ import {
   Mp4OutputFormat,
   Output,
   StreamTarget,
+  getFirstEncodableAudioCodec,
+  type AudioCodec,
   type StreamTargetChunk,
 } from 'mediabunny';
 import { analyzeCompatibility } from './probe';
@@ -14,8 +16,9 @@ import {
   makeProgressEmitter,
   throwIfAborted,
 } from './engine/common';
-import { runPacketCopy } from './engine/packetCopy';
-import { preflightMix } from './engine/preflight';
+import { gainToTarget, measureClipLoudness } from './engine/loudness';
+import { runPacketCopy, type AudioReencodePlan } from './engine/packetCopy';
+import { chooseMixPlan, preflightMix } from './engine/preflight';
 import { runWebCodecsReencode } from './engine/reencode';
 import type {
   ClipMetadata,
@@ -28,6 +31,7 @@ import type {
   QualityPreset,
   TargetFps,
   TargetResolution,
+  UsedMode,
 } from './types';
 
 export type { TelemetryCallback, TelemetryPayload } from './types';
@@ -40,6 +44,8 @@ export interface MixOptions {
   targetFps: TargetFps;
   quality: QualityPreset;
   suggestedFileName: string;
+  /** Even out loudness between clips (needs audio re-encoding). */
+  matchLoudness?: boolean;
   writableStream?: FileSystemWritableFileStream | null;
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
@@ -65,6 +71,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     targetFps,
     quality,
     suggestedFileName,
+    matchLoudness = false,
     writableStream,
     signal,
     onProgress,
@@ -83,19 +90,21 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   let bytesWritten = 0;
 
   const compat = analyzeCompatibility(clips);
-  const preflightError = preflightMix(clips, mode, compat);
+  const preflightError = preflightMix(clips, mode, compat, matchLoudness);
   if (preflightError) throw new Error(preflightError);
-  const useMode: 'copy' | 'reencode' =
-    mode === 'copy'
-      ? 'copy'
-      : mode === 'reencode'
-        ? 'reencode'
-        : compat.canPacketCopy
-          ? 'copy'
-          : 'reencode';
+  let useMode: UsedMode = chooseMixPlan(mode, compat, matchLoudness);
+  const refClip = clips[compat.referenceIndex] ?? clips[0];
 
   const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
   emitProgress('preparing', 0, 'Initializing output container…', 0);
+
+  let gains: number[] | undefined;
+  if (matchLoudness && useMode !== 'copy') {
+    emitProgress('preparing', 0, 'Measuring audio levels…', 0);
+    gains = await computeLoudnessGains(clips, compat.referenceIndex, signal, onTelemetry);
+  }
+  const audioPlan = useMode === 'audio' ? await buildAudioPlan(clips, refClip, gains) : undefined;
+  if (useMode === 'audio' && !audioPlan) useMode = 'copy'; // nothing to re-encode
 
   const target = writableStream
     ? new StreamTarget(writableStream as unknown as WritableStream<StreamTargetChunk>, {
@@ -117,8 +126,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   let segments: MixSegment[] = [];
 
   try {
-    if (useMode === 'copy') {
-      const refClip = clips[compat.referenceIndex] ?? clips[0];
+    if (useMode === 'copy' || useMode === 'audio') {
       onTelemetry?.({
         event: 'packet_copy_start',
         timings: { totalDurationSec: Number(totalDuration.toFixed(2)), clipCount: clips.length },
@@ -127,6 +135,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
           videoCodec: refClip?.videoCodecString ?? refClip?.videoCodec ?? null,
           audioCodec: refClip?.audioCodecString ?? refClip?.audioCodec ?? null,
           container,
+          audioReencode: audioPlan ? audioPlan.codec : null,
         },
       });
       segments = await runPacketCopy(
@@ -136,6 +145,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         totalDuration,
         signal,
         (pct, stage, processedSec) => emitProgress('copying', pct, stage, processedSec),
+        audioPlan,
       );
     } else {
       segments = await runWebCodecsReencode(
@@ -151,6 +161,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
         'no-preference',
         onTelemetry,
+        gains,
       );
     }
 
@@ -206,6 +217,62 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     }
     throw err;
   }
+}
+
+/** Gain per clip that brings each one to the reference clip's loudness (or the median). */
+async function computeLoudnessGains(
+  clips: ClipMetadata[],
+  refIndex: number,
+  signal: AbortSignal | undefined,
+  onTelemetry: TelemetryCallback | undefined,
+): Promise<number[]> {
+  const loudness: Array<number | null> = [];
+  for (const clip of clips) {
+    throwIfAborted(signal);
+    try {
+      loudness.push(await measureClipLoudness(clip, signal));
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      loudness.push(null); // can't measure: leave this clip as it is
+    }
+  }
+  const measured = loudness.filter((v): v is number => v !== null).sort((a, b) => a - b);
+  const target = loudness[refIndex] ?? (measured.length ? measured[Math.floor(measured.length / 2)] : null);
+  const gains = loudness.map((l) => gainToTarget(l, target));
+  onTelemetry?.({
+    event: 'loudness_measured',
+    context: {
+      targetLufs: target === null ? null : Number(target.toFixed(1)),
+      clipLufs: loudness.map((l) => (l === null ? null : Number(l.toFixed(1)))).join(','),
+      gainsDb: gains.map((g) => (20 * Math.log10(g)).toFixed(1)).join(','),
+    },
+  });
+  return gains;
+}
+
+async function buildAudioPlan(
+  clips: ClipMetadata[],
+  refClip: ClipMetadata,
+  gains: number[] | undefined,
+): Promise<AudioReencodePlan | undefined> {
+  const source = refClip.hasAudio ? refClip : clips.find((c) => c.hasAudio);
+  if (!source) return undefined; // no audio anywhere: plain copy of video only
+  const sampleRate = source.sampleRate || 48000;
+  const channels = source.channels || 2;
+  const preferred: AudioCodec[] = source.audioCodec === 'opus' ? ['opus', 'aac'] : ['aac', 'opus'];
+  const codec = await getFirstEncodableAudioCodec(preferred, { numberOfChannels: channels, sampleRate });
+  if (!codec) {
+    throw new Error(
+      `This browser can't encode audio (${preferred.join('/').toUpperCase()}, ${sampleRate} Hz, ${channels} ch). Try Re-encode mode or another browser.`,
+    );
+  }
+  return {
+    codec,
+    sampleRate,
+    channels,
+    bitrate: channels > 2 ? 384_000 : 192_000,
+    gains: gains ?? clips.map(() => 1),
+  };
 }
 
 export async function normalizeClipToReference(options: NormalizeClipOptions): Promise<Blob> {
@@ -292,4 +359,3 @@ export async function normalizeClipToReference(options: NormalizeClipOptions): P
 
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
-

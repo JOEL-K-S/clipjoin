@@ -8,6 +8,7 @@ export function resampleAudioSample(
   targetSampleRate: number,
   targetChannels: number,
   timestamp: number,
+  gain = 1,
 ): AudioSample {
   const srcRate = sample.sampleRate;
   const srcChannels = sample.numberOfChannels;
@@ -46,7 +47,9 @@ export function resampleAudioSample(
         s0 = srcBuffer[idx0 * srcChannels + sc];
         s1 = srcBuffer[idx1 * srcChannels + sc];
       }
-      dstBuffer[i * targetChannels + ch] = s0 + (s1 - s0) * frac;
+      const v = (s0 + (s1 - s0) * frac) * gain;
+      // Hard limit so a positive gain can't wrap around into loud distortion.
+      dstBuffer[i * targetChannels + ch] = v > 1 ? 1 : v < -1 ? -1 : v;
     }
   }
 

@@ -54,6 +54,8 @@ export interface ProfileSummary {
 
 export interface CompatibilityReport {
   canPacketCopy: boolean;
+  /** True when every difference is audio-only, so video can still be packet-copied. */
+  canCopyVideo: boolean;
   referenceIndex: number;
   referenceName: string;
   mismatchedIndices: number[];
@@ -87,8 +89,14 @@ export interface MixSegment {
   endSec: number;
 }
 
+/**
+ * copy: everything packet-copied. audio: video packet-copied, audio re-encoded.
+ * reencode: everything decoded and re-encoded.
+ */
+export type UsedMode = 'copy' | 'audio' | 'reencode';
+
 export interface MixResult {
-  usedMode: 'copy' | 'reencode';
+  usedMode: UsedMode;
   fileName: string;
   bytesWritten: number;
   elapsedSec: number;

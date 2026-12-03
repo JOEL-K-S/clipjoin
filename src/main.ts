@@ -1,7 +1,7 @@
 import './styles.css';
 import { buildChapters, formatYouTubeChapters, youTubeChapterWarnings } from './chapters';
 import { losslessPartStarts } from './engine/keyframes';
-import { describeExportPlan, preflightMix } from './engine/preflight';
+import { chooseMixPlan, describeExportPlan, preflightMix } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import { applyNamingTemplate, loadProfiles, saveProfiles, type ProfileState } from './profiles';
@@ -32,6 +32,7 @@ import type {
   QualityPreset,
   TargetFps,
   TargetResolution,
+  UsedMode,
 } from './types';
 import type { WorkerNormalizeMessage, WorkerOutboundMessage, WorkerStartMessage } from './worker';
 import {
@@ -78,6 +79,8 @@ import {
   chaptersText,
   chaptersWarn,
   copyChaptersBtn,
+  matchLoudnessHint,
+  matchLoudnessInput,
   planBadge,
   planDetail,
   planLabel,
@@ -93,7 +96,15 @@ import {
   saveProfileBtn,
 } from './ui/dom';
 import { updateEnvironmentBadges } from './ui/environment';
-import { clipTrimmedDuration, escapeHtml, fmtDuration, fmtSize, fmtTimestampInput, isClipTrimmed, parseTimestampInput } from './ui/format';
+import {
+  clipTrimmedDuration,
+  escapeHtml,
+  fmtDuration,
+  fmtSize,
+  fmtTimestampInput,
+  isClipTrimmed,
+  parseTimestampInput,
+} from './ui/format';
 import { expandClipRanges, getRanges, setRanges, suggestNextRange } from './trimRanges';
 import { ICONS } from './ui/icons';
 import { initInstallPrompt } from './ui/installPrompt';
@@ -335,7 +346,10 @@ applyPinnedBtn.addEventListener('click', async () => {
   }
 });
 
-async function appendPendingFiles(items: PendingInputFile[], position: 'intro' | 'append' | 'outro'): Promise<void> {
+async function appendPendingFiles(
+  items: PendingInputFile[],
+  position: 'intro' | 'append' | 'outro',
+): Promise<void> {
   if (!items.length) return;
   const batchStart = performance.now();
   const probed: ClipMetadata[] = [];
@@ -438,7 +452,8 @@ function handleWorkerOutboundTelemetry(msg: Extract<WorkerOutboundMessage, { typ
 
 function estimateOutputBytes(): { bytes: number; label: string } {
   const willReencode =
-    selectedMode === 'reencode' || (selectedMode === 'auto' && Boolean(compat && !compat.canPacketCopy));
+    selectedMode === 'reencode' ||
+    (selectedMode === 'auto' && Boolean(compat && chooseMixPlan('auto', compat) === 'reencode'));
 
   if (!willReencode) {
     const bytes = clips.reduce((acc, c) => {
@@ -490,9 +505,14 @@ function updatePlanBadge(): void {
     planBadge.style.display = 'none';
     return;
   }
-  const plan = describeExportPlan(selectedMode, analyzeCompatibility(expandClipRanges(clips)));
+  const plan = describeExportPlan(
+    selectedMode,
+    analyzeCompatibility(expandClipRanges(clips)),
+    matchLoudnessActive(),
+  );
   planBadge.style.display = 'flex';
-  planBadge.classList.toggle('is-reencode', plan.kind !== 'lossless');
+  planBadge.classList.toggle('is-reencode', plan.kind === 'reencode');
+  planBadge.classList.toggle('is-audio', plan.kind === 'audio');
   planLabel.textContent = plan.label;
   planDetail.textContent = plan.detail;
 }
@@ -505,7 +525,8 @@ const snapCache = new Map<string, number[] | 'pending'>();
  */
 function losslessStartsFor(clip: ClipMetadata): number[] | null {
   if (!compat || clips.length < 2) return null;
-  if (describeExportPlan(selectedMode, compat).kind !== 'lossless') return null;
+  // Audio-only re-encode still copies video packets, so the keyframe snap applies.
+  if (describeExportPlan(selectedMode, compat, matchLoudnessActive()).kind === 'reencode') return null;
   if (!isClipTrimmed(clip)) return null;
   const key = `${clip.id}|${JSON.stringify(getRanges(clip))}`;
   const cached = snapCache.get(key);
@@ -719,9 +740,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
           onTelemetry: handleMixerTelemetry,
           onProgress: updateProgressUI,
         });
-        const base = targetClip.name
-          .replace(/\.[^.]+$/, '')
-          .replace(/(_matched)+$/i, '');
+        const base = targetClip.name.replace(/\.[^.]+$/, '').replace(/(_matched)+$/i, '');
         normalizedFile = new File([blob], `${base}_matched.${selectedContainer}`, {
           type: blob.type,
         });
@@ -832,6 +851,7 @@ function renderQueue(): void {
   addVideosBtn.disabled = isBusy;
   addOutroBtn.disabled = isBusy;
   applyPinnedBtn.disabled = isBusy || (!pinnedSummary.intro && !pinnedSummary.outro);
+  updateMatchLoudnessControl();
   setSegmentedDisabled(isBusy);
   updateEstimateUI();
   renderProfileBar();
@@ -1118,9 +1138,46 @@ function renderQueue(): void {
   });
 }
 
+const MATCH_LOUDNESS_KEY = 'cj-match-loudness';
+function readMatchLoudnessPref(): boolean {
+  try {
+    return localStorage.getItem(MATCH_LOUDNESS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+matchLoudnessInput.checked = readMatchLoudnessPref();
+
+/** Loudness matching needs audio re-encoding, so it is off in Lossless mode. */
+function matchLoudnessActive(): boolean {
+  return matchLoudnessInput.checked && selectedMode !== 'copy';
+}
+
+function updateMatchLoudnessControl(): void {
+  const lossless = selectedMode === 'copy';
+  matchLoudnessInput.disabled = lossless || isBusy;
+  matchLoudnessInput.closest('.check-row')?.classList.toggle('is-disabled', lossless);
+  matchLoudnessHint.textContent = lossless
+    ? 'Not available in Lossless mode, because matching levels re-encodes the audio.'
+    : 'Evens out quiet and loud clips. Video stays lossless when it can; only the audio is re-encoded.';
+}
+
+matchLoudnessInput.addEventListener('change', () => {
+  try {
+    localStorage.setItem(MATCH_LOUDNESS_KEY, matchLoudnessInput.checked ? '1' : '0');
+  } catch {
+    // Storage unavailable: the choice just isn't remembered.
+  }
+  snapCache.clear();
+  renderQueue();
+  updateEstimateUI();
+});
+
 function updateModeDescription(): void {
+  updateMatchLoudnessControl();
   const showReencodeControls =
-    selectedMode === 'reencode' || (selectedMode === 'auto' && Boolean(compat && !compat.canPacketCopy));
+    selectedMode === 'reencode' ||
+    (selectedMode === 'auto' && Boolean(compat && chooseMixPlan('auto', compat) === 'reencode'));
 
   if (selectedMode === 'auto') {
     modeDesc.textContent =
@@ -1129,7 +1186,8 @@ function updateModeDescription(): void {
     modeDesc.textContent =
       'Zero re-encoding. Fastest possible merge; requires identical codecs, dimensions, FPS, and audio settings.';
   } else {
-    modeDesc.textContent = 'Decodes and re-encodes every clip into a unified stream at the chosen resolution and FPS.';
+    modeDesc.textContent =
+      'Decodes and re-encodes every clip into a unified stream at the chosen resolution and FPS.';
   }
 
   reencodeOptions.style.display = showReencodeControls ? 'flex' : 'none';
@@ -1235,9 +1293,15 @@ function updateProgressUI(p: MixProgress): void {
   jobEtaLabel.textContent = p.etaSec !== null ? fmtDuration(p.etaSec) : '--';
 }
 
-function finishSuccessUI(usedMode: 'copy' | 'reencode', fileName: string, blob?: Blob): void {
+function finishSuccessUI(usedMode: UsedMode, fileName: string, blob?: Blob): void {
   cancelBtn.style.display = 'none';
-  jobStatusLabel.textContent = `Completed · ${usedMode === 'copy' ? 'Lossless' : 'Re-encoded'}`;
+  jobStatusLabel.textContent = `Completed · ${
+    usedMode === 'copy'
+      ? 'Lossless'
+      : usedMode === 'audio'
+        ? 'Lossless video, audio re-encoded'
+        : 'Re-encoded'
+  }`;
 
   if (blob) {
     fallbackDownloadUrl = URL.createObjectURL(blob);
@@ -1253,7 +1317,7 @@ function runMixInWorker(
   suggestedFileName: string,
   onWorkerActive: () => void,
 ): Promise<{
-  usedMode: 'copy' | 'reencode';
+  usedMode: UsedMode;
   fileName: string;
   bytesWritten: number;
   elapsedSec: number;
@@ -1306,6 +1370,7 @@ function runMixInWorker(
       targetFps: selectedFps,
       quality: selectedQuality,
       suggestedFileName,
+      matchLoudness: matchLoudnessActive(),
       saveHandle,
     };
 
@@ -1322,7 +1387,12 @@ mixBtn.addEventListener('click', async () => {
 
   // Refuse jobs that can't succeed before the save dialog creates an output file.
   const jobClips = expandClipRanges(clips);
-  const preflightError = preflightMix(jobClips, selectedMode, analyzeCompatibility(jobClips));
+  const preflightError = preflightMix(
+    jobClips,
+    selectedMode,
+    analyzeCompatibility(jobClips),
+    matchLoudnessActive(),
+  );
   if (preflightError) {
     progressBox.classList.add('active');
     jobStatusLabel.textContent = 'Cannot Export';
@@ -1392,7 +1462,7 @@ mixBtn.addEventListener('click', async () => {
   });
 
   try {
-    let usedMode: 'copy' | 'reencode';
+    let usedMode: UsedMode;
     let fileName: string;
     let bytesWritten: number;
     let elapsedSec: number;
@@ -1433,6 +1503,7 @@ mixBtn.addEventListener('click', async () => {
         targetFps: selectedFps,
         quality: selectedQuality,
         suggestedFileName,
+        matchLoudness: matchLoudnessActive(),
         writableStream,
         signal: activeAbort.signal,
         onTelemetry: handleMixerTelemetry,
@@ -1454,8 +1525,7 @@ mixBtn.addEventListener('click', async () => {
       timings: {
         totalWallMs: Math.round(performance.now() - jobStart),
         elapsedSec: Number(elapsedSec.toFixed(2)),
-        speedMultiplier:
-          elapsedSec > 0 ? Number((totalInputDur / elapsedSec).toFixed(2)) : null,
+        speedMultiplier: elapsedSec > 0 ? Number((totalInputDur / elapsedSec).toFixed(2)) : null,
         bytesWritten,
       },
       context: {

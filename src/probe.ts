@@ -146,6 +146,7 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
   if (clips.length === 0) {
     return {
       canPacketCopy: false,
+      canCopyVideo: false,
       referenceIndex: 0,
       referenceName: '',
       mismatchedIndices: [],
@@ -193,13 +194,18 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
     isDominant: groupIdx === 0,
     matchesDominantSpsPps: g.indices.every((idx) => {
       const c = clips[idx];
-      return !c.videoDescriptionHex || !ref.videoDescriptionHex || c.videoDescriptionHex === ref.videoDescriptionHex;
+      return (
+        !c.videoDescriptionHex ||
+        !ref.videoDescriptionHex ||
+        c.videoDescriptionHex === ref.videoDescriptionHex
+      );
     }),
   }));
 
   if (clips.length === 1) {
     return {
       canPacketCopy: true,
+      canCopyVideo: true,
       referenceIndex: 0,
       referenceName: ref.name,
       mismatchedIndices: [],
@@ -225,7 +231,11 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
     } else if (c.videoCodecString !== ref.videoCodecString) {
       diffs.push(`video profile (${c.videoCodecString ?? '?'} vs ${ref.videoCodecString ?? '?'})`);
       tags.add('Codec');
-    } else if (c.videoDescriptionHex && ref.videoDescriptionHex && c.videoDescriptionHex !== ref.videoDescriptionHex) {
+    } else if (
+      c.videoDescriptionHex &&
+      ref.videoDescriptionHex &&
+      c.videoDescriptionHex !== ref.videoDescriptionHex
+    ) {
       diffs.push('codec parameter headers (SPS/PPS) differ');
       tags.add('SPS/PPS');
     }
@@ -267,6 +277,7 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
 
   return {
     canPacketCopy: mismatchedIndices.length === 0,
+    canCopyVideo: mismatchedIndices.every((i) => clipDiffs[i].every((tag) => tag === 'Audio')),
     referenceIndex: refIdx,
     referenceName: ref.name,
     mismatchedIndices,

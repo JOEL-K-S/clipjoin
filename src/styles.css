@@ -83,11 +83,14 @@ html[data-theme='dark'] {
 body {
   background: var(--bg);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Helvetica Neue', system-ui,
+    sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   min-height: 100vh;
-  transition: background-color 0.25s ease, color 0.25s ease;
+  transition:
+    background-color 0.25s ease,
+    color 0.25s ease;
 }
 
 .sf {
@@ -212,7 +215,9 @@ body {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 0.15s ease, transform 0.15s ease;
+  transition:
+    background-color 0.15s ease,
+    transform 0.15s ease;
 }
 
 .icon-circle-btn:hover {
@@ -223,8 +228,12 @@ body {
   transform: scale(0.94);
 }
 
-html[data-theme='light'] .sun-icon { display: none; }
-html[data-theme='dark'] .moon-icon { display: none; }
+html[data-theme='light'] .sun-icon {
+  display: none;
+}
+html[data-theme='dark'] .moon-icon {
+  display: none;
+}
 
 /* ---------- Workspace Grid ---------- */
 .workspace {
@@ -304,7 +313,11 @@ button {
   padding: 0.48rem 0.9rem;
   border: 1px solid transparent;
   cursor: pointer;
-  transition: background-color 0.16s ease, transform 0.12s ease, opacity 0.16s ease, border-color 0.16s ease;
+  transition:
+    background-color 0.16s ease,
+    transform 0.12s ease,
+    opacity 0.16s ease,
+    border-color 0.16s ease;
   text-decoration: none;
 }
 
@@ -497,7 +510,9 @@ button:disabled {
   gap: 0.85rem;
   padding: 0.85rem 1rem;
   background: var(--surface);
-  transition: background-color 0.15s ease, opacity 0.15s ease;
+  transition:
+    background-color 0.15s ease,
+    opacity 0.15s ease;
 }
 
 .clip-row + .clip-row {
@@ -570,10 +585,22 @@ button:disabled {
   border-radius: 999px;
 }
 
-.tag-intro { background: var(--blue-tint); color: var(--blue); }
-.tag-main { background: var(--green-tint); color: var(--green-text); }
-.tag-outro { background: var(--purple-tint); color: var(--purple); }
-.tag-diff { background: var(--orange-tint); color: var(--orange-text); }
+.tag-intro {
+  background: var(--blue-tint);
+  color: var(--blue);
+}
+.tag-main {
+  background: var(--green-tint);
+  color: var(--green-text);
+}
+.tag-outro {
+  background: var(--purple-tint);
+  color: var(--purple);
+}
+.tag-diff {
+  background: var(--orange-tint);
+  color: var(--orange-text);
+}
 
 .clip-specs {
   margin-top: 0.25rem;
@@ -602,7 +629,9 @@ button:disabled {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
 }
 
 .row-icon-btn:hover:not(:disabled) {
@@ -647,7 +676,10 @@ button:disabled {
   padding: 0.42rem 0.5rem;
   border-radius: 7.5px;
   cursor: pointer;
-  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
 }
 
 .seg-btn:hover:not(.is-active):not(:disabled) {
@@ -1407,4 +1439,26 @@ input.trim-input.name-template-input {
   white-space: pre-wrap;
   word-break: break-word;
   margin: 0;
+}
+
+/* Match audio levels toggle */
+.check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.check-row input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent, #6366f1);
+}
+.check-row.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.plan-badge.is-audio .plan-dot {
+  background: linear-gradient(90deg, var(--green) 50%, var(--orange) 50%);
 }
