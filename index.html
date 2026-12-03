@@ -150,10 +150,21 @@
         </div>
       </div>
 
-      <div id="pinnedBar" class="pinned-bar" style="display: none;">
+      <div id="pinnedBar" class="pinned-bar">
         <div class="pinned-info">
-          <span class="pinned-label">Defaults</span>
+          <label class="profile-picker">
+            <span class="pinned-label">Profile</span>
+            <select id="profileSelect" class="profile-select" aria-label="Intro/Outro profile"></select>
+          </label>
+          <button id="newProfileBtn" class="btn-ghost btn-compact" type="button" title="Create a new profile">New</button>
+          <button id="deleteProfileBtn" class="btn-ghost btn-compact danger-text" type="button" title="Delete this profile">Delete</button>
+          <span id="newProfileForm" class="profile-new" style="display: none;">
+            <input id="newProfileName" class="trim-input profile-name-input" type="text" maxlength="40" placeholder="e.g. YouTube Main" aria-label="New profile name" />
+            <button id="saveProfileBtn" class="btn-secondary btn-compact" type="button">Add</button>
+            <button id="cancelProfileBtn" class="btn-ghost btn-compact" type="button">Cancel</button>
+          </span>
           <div class="pinned-pills" id="pinnedPills"></div>
+          <span id="pinnedEmpty" class="pinned-empty">No saved intro/outro yet. Use the pin button on a clip.</span>
         </div>
         <button id="applyPinnedBtn" class="btn-secondary btn-compact" type="button">Apply Defaults</button>
       </div>
@@ -201,6 +212,13 @@
           <button type="button" class="seg-btn is-active" data-value="mp4" aria-checked="true">MP4</button>
           <button type="button" class="seg-btn" data-value="mkv" aria-checked="false">MKV</button>
         </div>
+
+      <div class="control-group">
+        <label class="control-label" for="nameTemplateInput">File name</label>
+        <input id="nameTemplateInput" class="trim-input name-template-input" type="text" spellcheck="false" />
+        <span class="name-template-help">Tokens: {main} {intro} {outro} {profile} {date} {time} {clips}. Saved per profile.</span>
+        <span class="name-template-preview">→ <span id="namePreview"></span></span>
+      </div>
       </div>
 
       <div class="control-group" id="reencodeOptions" style="display: none;">

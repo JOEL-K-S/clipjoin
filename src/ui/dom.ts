@@ -70,3 +70,13 @@ export function setStatusChip(el: HTMLElement, text: string, tone: 'ok' | 'warn'
   const textNode = el.querySelector('.status-text');
   if (textNode) textNode.textContent = text;
 }
+export const profileSelect = $<HTMLSelectElement>('profileSelect');
+export const newProfileBtn = $<HTMLButtonElement>('newProfileBtn');
+export const deleteProfileBtn = $<HTMLButtonElement>('deleteProfileBtn');
+export const newProfileForm = $<HTMLSpanElement>('newProfileForm');
+export const newProfileName = $<HTMLInputElement>('newProfileName');
+export const saveProfileBtn = $<HTMLButtonElement>('saveProfileBtn');
+export const cancelProfileBtn = $<HTMLButtonElement>('cancelProfileBtn');
+export const pinnedEmpty = $<HTMLSpanElement>('pinnedEmpty');
+export const nameTemplateInput = $<HTMLInputElement>('nameTemplateInput');
+export const namePreview = $<HTMLSpanElement>('namePreview');

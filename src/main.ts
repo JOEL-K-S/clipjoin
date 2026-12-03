@@ -4,7 +4,16 @@ import { losslessPartStarts } from './engine/keyframes';
 import { describeExportPlan, preflightMix } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
-import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
+import { applyNamingTemplate, loadProfiles, saveProfiles, type ProfileState } from './profiles';
+import {
+  clearPinnedSlot,
+  clearProfile,
+  DEFAULT_PROFILE,
+  getPinnedSummary,
+  loadPinnedSlot,
+  savePinnedSlot,
+  type PinnedSlot,
+} from './storage';
 import {
   initGlobalErrorHandlers,
   logError,
@@ -72,6 +81,16 @@ import {
   planBadge,
   planDetail,
   planLabel,
+  cancelProfileBtn,
+  deleteProfileBtn,
+  namePreview,
+  nameTemplateInput,
+  newProfileBtn,
+  newProfileForm,
+  newProfileName,
+  pinnedEmpty,
+  profileSelect,
+  saveProfileBtn,
 } from './ui/dom';
 import { updateEnvironmentBadges } from './ui/environment';
 import { clipTrimmedDuration, escapeHtml, fmtDuration, fmtSize, fmtTimestampInput, isClipTrimmed, parseTimestampInput } from './ui/format';
@@ -140,11 +159,107 @@ function setSegmentedDisabled(disabled: boolean): void {
   });
 }
 
+let profileState: ProfileState = loadProfiles();
+
+function activeProfile() {
+  return profileState.profiles.find((p) => p.name === profileState.active) ?? profileState.profiles[0];
+}
+
+/** Output file name from the active profile's template and the current queue. */
+function outputFileName(): string {
+  const refIdx = compat?.referenceIndex ?? 0;
+  const ref = clips[refIdx];
+  return applyNamingTemplate(
+    activeProfile().template,
+    {
+      main: ref?.name ?? 'clipjoin',
+      intro: clips.length >= 3 && refIdx !== 0 ? clips[0].name : null,
+      outro: clips.length >= 3 && refIdx !== clips.length - 1 ? clips[clips.length - 1].name : null,
+      profile: profileState.active,
+      date: new Date(),
+      clips: clips.length,
+    },
+    selectedContainer,
+  );
+}
+
+function updateNamePreview(): void {
+  namePreview.textContent = clips.length ? outputFileName() : '(add videos to preview)';
+}
+
+function renderProfileControls(): void {
+  profileSelect.innerHTML = '';
+  for (const p of profileState.profiles) {
+    const opt = document.createElement('option');
+    opt.value = p.name;
+    opt.textContent = p.name;
+    opt.selected = p.name === profileState.active;
+    profileSelect.appendChild(opt);
+  }
+  profileSelect.disabled = isBusy;
+  deleteProfileBtn.disabled = isBusy || profileState.active === DEFAULT_PROFILE;
+  if (document.activeElement !== nameTemplateInput) nameTemplateInput.value = activeProfile().template;
+  updateNamePreview();
+}
+
+profileSelect.addEventListener('change', () => {
+  profileState.active = profileSelect.value;
+  saveProfiles(profileState);
+  void refreshPinnedBar().then(renderQueue);
+});
+
+newProfileBtn.addEventListener('click', () => {
+  newProfileForm.style.display = 'inline-flex';
+  newProfileName.value = '';
+  newProfileName.focus();
+});
+
+cancelProfileBtn.addEventListener('click', () => {
+  newProfileForm.style.display = 'none';
+});
+
+function addProfile(): void {
+  const name = newProfileName.value.trim().slice(0, 40);
+  if (!name) return;
+  if (!profileState.profiles.some((p) => p.name === name)) {
+    profileState.profiles.push({ name, template: activeProfile().template });
+  }
+  profileState.active = name;
+  saveProfiles(profileState);
+  newProfileForm.style.display = 'none';
+  void refreshPinnedBar().then(renderQueue);
+}
+
+saveProfileBtn.addEventListener('click', addProfile);
+newProfileName.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') addProfile();
+  if (ev.key === 'Escape') newProfileForm.style.display = 'none';
+});
+
+deleteProfileBtn.addEventListener('click', async () => {
+  const name = profileState.active;
+  if (name === DEFAULT_PROFILE || isBusy) return;
+  await clearProfile(name);
+  profileState.profiles = profileState.profiles.filter((p) => p.name !== name);
+  profileState.active = DEFAULT_PROFILE;
+  saveProfiles(profileState);
+  await refreshPinnedBar();
+  renderQueue();
+});
+
+nameTemplateInput.addEventListener('input', () => {
+  activeProfile().template = nameTemplateInput.value;
+  saveProfiles(profileState);
+  updateNamePreview();
+});
+
 async function refreshPinnedBar(): Promise<void> {
-  pinnedSummary = await getPinnedSummary();
+  pinnedSummary = await getPinnedSummary(profileState.active);
   const hasAny = Boolean(pinnedSummary.intro || pinnedSummary.outro);
-  pinnedBar.style.display = hasAny ? 'flex' : 'none';
+  pinnedBar.style.display = 'flex';
+  pinnedEmpty.style.display = hasAny ? 'none' : 'inline';
   pinnedPills.innerHTML = '';
+  renderProfileControls();
 
   (['intro', 'outro'] as const).forEach((slot) => {
     const name = pinnedSummary[slot];
@@ -170,7 +285,7 @@ async function refreshPinnedBar(): Promise<void> {
     clearOne.disabled = isBusy;
     clearOne.addEventListener('click', async () => {
       if (isBusy) return;
-      await clearPinnedSlot(slot);
+      await clearPinnedSlot(slot, profileState.active);
       await refreshPinnedBar();
     });
 
@@ -183,7 +298,7 @@ async function refreshPinnedBar(): Promise<void> {
 
 async function pinClip(slot: PinnedSlot, clip: ClipMetadata): Promise<void> {
   try {
-    await savePinnedSlot(slot, clip);
+    await savePinnedSlot(slot, clip, profileState.active);
     await refreshPinnedBar();
     renderQueue();
   } catch (err) {
@@ -196,13 +311,13 @@ applyPinnedBtn.addEventListener('click', async () => {
   if (isBusy) return;
   const startMs = performance.now();
   try {
-    const introLoaded = await loadPinnedSlot('intro');
+    const introLoaded = await loadPinnedSlot('intro', profileState.active);
     if (introLoaded) {
       const id = `pinned-intro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const clip = await probeVideoFile(introLoaded.file, id, introLoaded.fileHandle);
       clips = [clip, ...clips];
     }
-    const outroLoaded = await loadPinnedSlot('outro');
+    const outroLoaded = await loadPinnedSlot('outro', profileState.active);
     if (outroLoaded) {
       const id = `pinned-outro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const clip = await probeVideoFile(outroLoaded.file, id, outroLoaded.fileHandle);
@@ -361,11 +476,13 @@ function updateEstimateUI(): void {
   if (clips.length < 2) {
     estimateRow.style.display = 'none';
     planBadge.style.display = 'none';
+    updateNamePreview();
     return;
   }
   estimateRow.style.display = 'flex';
   estimateVal.textContent = estimateOutputBytes().label;
   updatePlanBadge();
+  updateNamePreview();
 }
 
 function updatePlanBadge(): void {
@@ -1217,9 +1334,7 @@ mixBtn.addEventListener('click', async () => {
     return;
   }
 
-  const ref = clips[compat?.referenceIndex ?? 0];
-  const baseName = ref.name.replace(/\.[^.]+$/, '');
-  const suggestedFileName = `${baseName}_mixed.${selectedContainer}`;
+  const suggestedFileName = outputFileName();
 
   let saveHandle: FileSystemFileHandle | null = null;
   if (typeof window.showSaveFilePicker === 'function') {
@@ -1458,6 +1573,7 @@ setupSegmented<MixMode>(modeSegmented, (val) => {
 });
 setupSegmented<OutputContainer>(containerSegmented, (val) => {
   selectedContainer = val;
+  updateNamePreview();
 });
 setupSegmented<TargetResolution>(resSegmented, (val) => {
   selectedResolution = val;

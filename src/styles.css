@@ -903,6 +903,51 @@ button:disabled {
   flex: 1;
 }
 
+.profile-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.profile-select {
+  padding: 0.25rem 0.45rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-grouped);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+}
+
+.profile-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.profile-name-input {
+  width: 10rem;
+  font-family: inherit;
+}
+
+.pinned-empty {
+  font-size: 0.74rem;
+  color: var(--text-tertiary);
+}
+
+input.trim-input.name-template-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.name-template-help,
+.name-template-preview {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  margin-top: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
 .pinned-label {
   font-size: 0.72rem;
   font-weight: 600;
