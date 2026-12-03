@@ -1,5 +1,7 @@
 import './styles.css';
-import { preflightMix } from './engine/preflight';
+import { buildChapters, formatYouTubeChapters, youTubeChapterWarnings } from './chapters';
+import { losslessPartStarts } from './engine/keyframes';
+import { describeExportPlan, preflightMix } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
@@ -16,6 +18,7 @@ import type {
   GpuCapabilities,
   MixMode,
   MixProgress,
+  MixSegment,
   OutputContainer,
   QualityPreset,
   TargetFps,
@@ -62,6 +65,13 @@ import {
   queueList,
   reencodeOptions,
   resSegmented,
+  chaptersBox,
+  chaptersText,
+  chaptersWarn,
+  copyChaptersBtn,
+  planBadge,
+  planDetail,
+  planLabel,
 } from './ui/dom';
 import { updateEnvironmentBadges } from './ui/environment';
 import { clipTrimmedDuration, escapeHtml, fmtDuration, fmtSize, fmtTimestampInput, isClipTrimmed, parseTimestampInput } from './ui/format';
@@ -350,10 +360,63 @@ function estimateOutputBytes(): { bytes: number; label: string } {
 function updateEstimateUI(): void {
   if (clips.length < 2) {
     estimateRow.style.display = 'none';
+    planBadge.style.display = 'none';
     return;
   }
   estimateRow.style.display = 'flex';
   estimateVal.textContent = estimateOutputBytes().label;
+  updatePlanBadge();
+}
+
+function updatePlanBadge(): void {
+  if (clips.length < 2 || !compat) {
+    planBadge.style.display = 'none';
+    return;
+  }
+  const plan = describeExportPlan(selectedMode, analyzeCompatibility(expandClipRanges(clips)));
+  planBadge.style.display = 'flex';
+  planBadge.classList.toggle('is-reencode', plan.kind !== 'lossless');
+  planLabel.textContent = plan.label;
+  planDetail.textContent = plan.detail;
+}
+
+const snapCache = new Map<string, number[] | 'pending'>();
+
+/**
+ * Keyframe-snapped part starts for a clip when the export will be lossless, or null.
+ * Computed in the background from the file index; re-renders the queue once known.
+ */
+function losslessStartsFor(clip: ClipMetadata): number[] | null {
+  if (!compat || clips.length < 2) return null;
+  if (describeExportPlan(selectedMode, compat).kind !== 'lossless') return null;
+  if (!isClipTrimmed(clip)) return null;
+  const key = `${clip.id}|${JSON.stringify(getRanges(clip))}`;
+  const cached = snapCache.get(key);
+  if (cached === 'pending') return null;
+  if (cached) return cached;
+  snapCache.set(key, 'pending');
+  void losslessPartStarts(clip)
+    .then((starts) => {
+      snapCache.set(key, starts);
+      if (!isBusy) renderQueue();
+    })
+    .catch(() => snapCache.delete(key));
+  return null;
+}
+
+/** Show a copy-pasteable YouTube chapter list built from the real output timeline. */
+function showChapters(segments: MixSegment[]): void {
+  if (segments.length === 0 || clips.length < 2) {
+    chaptersBox.style.display = 'none';
+    return;
+  }
+  const chapters = buildChapters(clips, segments);
+  const totalSec = Math.max(...segments.map((s) => s.endSec));
+  chaptersText.textContent = formatYouTubeChapters(chapters);
+  const warnings = youTubeChapterWarnings(chapters, totalSec);
+  chaptersWarn.textContent = warnings.join(' ');
+  chaptersWarn.style.display = warnings.length ? 'block' : 'none';
+  chaptersBox.style.display = 'flex';
 }
 
 function recomputeAndRender(): void {
@@ -490,6 +553,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
   progressBox.classList.add('active');
   jobStatusLabel.textContent = 'Normalizing Clips…';
   jobError.style.display = 'none';
+  chaptersBox.style.display = 'none';
   downloadFallbackBtn.style.display = 'none';
   cancelBtn.style.display = 'inline-flex';
   cancelBtn.disabled = false;
@@ -837,6 +901,7 @@ function renderQueue(): void {
       drawer.className = 'trim-drawer';
       const ranges = getRanges(c);
       const dis = isBusy ? 'disabled' : '';
+      const snapped = losslessStartsFor(c);
       const rangeRows = ranges
         .map(
           (r, k) => `
@@ -853,6 +918,11 @@ function renderQueue(): void {
           ${
             ranges.length > 1
               ? `<button type="button" class="row-icon-btn trim-range-remove" ${dis} title="Remove part ${k + 1}" aria-label="Remove part ${k + 1}">${ICONS.close}</button>`
+              : ''
+          }
+          ${
+            snapped && snapped[k] !== undefined && r.start - snapped[k] > 0.05
+              ? `<span class="trim-snap-hint" title="Lossless cuts can only start on a keyframe">Lossless cut starts at ${fmtTimestampInput(snapped[k])}</span>`
               : ''
           }
         </div>`,
@@ -1065,7 +1135,15 @@ function runMixInWorker(
   saveHandle: FileSystemFileHandle | null,
   suggestedFileName: string,
   onWorkerActive: () => void,
-): Promise<{ usedMode: 'copy' | 'reencode'; fileName: string; bytesWritten: number; elapsedSec: number; streamedToDisk: boolean; blob?: Blob }> {
+): Promise<{
+  usedMode: 'copy' | 'reencode';
+  fileName: string;
+  bytesWritten: number;
+  elapsedSec: number;
+  streamedToDisk: boolean;
+  blob?: Blob;
+  segments?: MixSegment[];
+}> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     activeWorker = worker;
@@ -1089,6 +1167,7 @@ function runMixInWorker(
           elapsedSec: msg.elapsedSec,
           streamedToDisk: msg.streamedToDisk,
           blob,
+          segments: msg.segments,
         });
       } else if (msg.type === 'cancelled') {
         reject(new DOMException('Cancelled', 'AbortError'));
@@ -1206,12 +1285,13 @@ mixBtn.addEventListener('click', async () => {
     let usedWorker = true;
     let workerStartedWork = false;
     let blob: Blob | undefined;
+    let segments: MixSegment[] | undefined;
 
     try {
       const workerResult = await runMixInWorker(saveHandle, suggestedFileName, () => {
         workerStartedWork = true;
       });
-      ({ usedMode, fileName, bytesWritten, elapsedSec, streamedToDisk, blob } = workerResult);
+      ({ usedMode, fileName, bytesWritten, elapsedSec, streamedToDisk, blob, segments } = workerResult);
     } catch (workerErr) {
       if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
         throw workerErr;
@@ -1249,9 +1329,11 @@ mixBtn.addEventListener('click', async () => {
       elapsedSec = result.elapsedSec;
       streamedToDisk = result.streamedToDisk;
       blob = result.blob;
+      segments = result.segments;
     }
 
     finishSuccessUI(usedMode, fileName, blob);
+    showChapters(segments ?? []);
     void logEvent({
       event: 'mix_done',
       timings: {
@@ -1348,6 +1430,18 @@ async function removeEmptyOutput(handle: FileSystemFileHandle): Promise<void> {
   }
 }
 
+copyChaptersBtn.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(chaptersText.textContent ?? '');
+    copyChaptersBtn.textContent = 'Copied';
+    setTimeout(() => {
+      copyChaptersBtn.textContent = 'Copy';
+    }, 1500);
+  } catch {
+    // Text is selectable as a fallback
+  }
+});
+
 cancelBtn.addEventListener('click', () => {
   cancelBtn.disabled = true;
   if (activeWorker) {
@@ -1359,6 +1453,8 @@ cancelBtn.addEventListener('click', () => {
 setupSegmented<MixMode>(modeSegmented, (val) => {
   selectedMode = val;
   updateModeDescription();
+  updatePlanBadge();
+  renderQueue();
 });
 setupSegmented<OutputContainer>(containerSegmented, (val) => {
   selectedContainer = val;

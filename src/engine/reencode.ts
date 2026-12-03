@@ -26,6 +26,7 @@ import {
 } from './common';
 import type {
   ClipMetadata,
+  MixSegment,
   OutputContainer,
   QualityPreset,
   TargetFps,
@@ -46,7 +47,7 @@ export async function runWebCodecsReencode(
   report: (pct: number, stage: string, processedSec: number) => void,
   decoderAccel: 'no-preference' | 'prefer-software' = 'no-preference',
   onTelemetry?: TelemetryCallback,
-): Promise<void> {
+): Promise<MixSegment[]> {
   clips.forEach(assertClipDecodable);
 
   const { width, height } = resolveTargetResolution(ref, targetResolution);
@@ -137,9 +138,11 @@ export async function runWebCodecsReencode(
   let cfrFrameIdx = 0;
   let lastReportTs = 0;
 
+  const segments: MixSegment[] = [];
   for (let i = 0; i < clips.length; i++) {
     throwIfAborted(signal);
     const clip = clips[i];
+    const segmentStart = clipOffset;
     const trimStart = Math.max(0, clip.trimStart || 0);
     const trimEnd = Math.min(clip.durationSec, clip.trimEnd > 0 ? clip.trimEnd : clip.durationSec);
     const clipEffDur = effectiveClipDuration(clip);
@@ -346,6 +349,7 @@ export async function runWebCodecsReencode(
 
       await Promise.all([pumpVideo(), pumpAudio()]);
       clipOffset = Math.max(maxVideoEnd, maxAudioEnd, clipOffset + clipEffDur);
+      segments.push({ clipId: clip.id, startSec: segmentStart, endSec: clipOffset });
     } finally {
       input.dispose();
     }
@@ -353,4 +357,5 @@ export async function runWebCodecsReencode(
 
   videoSource.close();
   audioSource?.close();
+  return segments;
 }

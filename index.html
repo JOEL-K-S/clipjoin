@@ -233,6 +233,11 @@
         </div>
       </div>
 
+      <div class="plan-badge" id="planBadge" style="display: none;" role="status">
+        <span class="plan-dot" aria-hidden="true"></span>
+        <span class="plan-text"><strong id="planLabel"></strong> <span id="planDetail"></span></span>
+      </div>
+
       <div class="estimate-row" id="estimateRow" style="display: none;">
         <span class="estimate-label">Estimated Output</span>
         <span class="estimate-val" id="estimateVal">--</span>
@@ -264,6 +269,14 @@
           <div><span class="pg-label">Remaining</span><span id="jobEtaLabel" class="pg-val">--</span></div>
         </div>
         <div id="jobError" class="job-error" style="display: none;"></div>
+        <div id="chaptersBox" class="chapters-box" style="display: none;">
+          <div class="chapters-head">
+            <span class="chapters-title">YouTube chapters</span>
+            <button id="copyChaptersBtn" class="btn-ghost chapters-copy" type="button">Copy</button>
+          </div>
+          <pre id="chaptersText" class="chapters-text"></pre>
+          <div id="chaptersWarn" class="chapters-warn"></div>
+        </div>
         <div class="progress-actions">
           <button id="cancelBtn" class="btn-secondary danger-text" type="button"
             style="flex: 1; justify-content: center;">Cancel</button>

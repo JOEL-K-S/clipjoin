@@ -31,3 +31,29 @@ export function preflightMix(
   }
   return null;
 }
+
+export interface ExportPlan {
+  kind: 'lossless' | 'reencode';
+  label: string;
+  detail: string;
+}
+
+/** What the export will do, in one line, for the badge above the Mix button. */
+export function describeExportPlan(mode: MixMode, compat: CompatibilityReport): ExportPlan {
+  if (mode === 'reencode') {
+    return { kind: 'reencode', label: 'Full re-encode', detail: 'Re-encode mode is selected.' };
+  }
+  if (compat.canPacketCopy) {
+    return { kind: 'lossless', label: 'Instant lossless', detail: 'All clips match, so packets are copied as-is.' };
+  }
+  if (mode === 'copy') {
+    return { kind: 'reencode', label: 'Lossless not possible', detail: firstReason(compat) };
+  }
+  return { kind: 'reencode', label: 'Full re-encode needed', detail: firstReason(compat) };
+}
+
+function firstReason(compat: CompatibilityReport): string {
+  const reason = compat.reasons[0] ?? 'Clips use different formats.';
+  const more = compat.reasons.length > 1 ? ` (+${compat.reasons.length - 1} more)` : '';
+  return `${reason.replace(/^#\d+\s*/, '')}${more}`;
+}

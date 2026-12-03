@@ -80,6 +80,13 @@ export interface MixProgress {
   bytesWritten: number;
 }
 
+/** Where one input clip (or trim part) landed in the output timeline. */
+export interface MixSegment {
+  clipId: string;
+  startSec: number;
+  endSec: number;
+}
+
 export interface MixResult {
   usedMode: 'copy' | 'reencode';
   fileName: string;
@@ -87,6 +94,8 @@ export interface MixResult {
   elapsedSec: number;
   blob?: Blob;
   streamedToDisk: boolean;
+  /** Actual output start/end of each input segment (after keyframe snapping). */
+  segments?: MixSegment[];
 }
 
 /** Structured telemetry emitted by the mixing engine (main thread or worker). */
