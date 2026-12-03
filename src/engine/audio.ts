@@ -9,6 +9,8 @@ export function resampleAudioSample(
   targetChannels: number,
   timestamp: number,
   gain = 1,
+  /** Optional extra gain by time (seconds from this sample's start), e.g. a fade. */
+  envelope?: (offsetSec: number) => number,
 ): AudioSample {
   const srcRate = sample.sampleRate;
   const srcChannels = sample.numberOfChannels;
@@ -22,6 +24,7 @@ export function resampleAudioSample(
   const ratio = srcFrames / dstFrames;
 
   for (let i = 0; i < dstFrames; i++) {
+    const g = envelope ? gain * envelope(i / targetSampleRate) : gain;
     const srcPos = i * ratio;
     const idx0 = Math.min(srcFrames - 1, Math.floor(srcPos));
     const idx1 = Math.min(srcFrames - 1, idx0 + 1);
@@ -47,7 +50,7 @@ export function resampleAudioSample(
         s0 = srcBuffer[idx0 * srcChannels + sc];
         s1 = srcBuffer[idx1 * srcChannels + sc];
       }
-      const v = (s0 + (s1 - s0) * frac) * gain;
+      const v = (s0 + (s1 - s0) * frac) * g;
       // Hard limit so a positive gain can't wrap around into loud distortion.
       dstBuffer[i * targetChannels + ch] = v > 1 ? 1 : v < -1 ? -1 : v;
     }

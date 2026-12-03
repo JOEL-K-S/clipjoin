@@ -232,6 +232,16 @@
       </div>
 
       <div class="control-group">
+        <span class="control-label">Fade between clips</span>
+        <div class="segmented" id="fadeSegmented" role="radiogroup" aria-label="Fade between clips">
+          <button type="button" class="seg-btn is-active" data-value="0" aria-checked="true">Off</button>
+          <button type="button" class="seg-btn" data-value="0.5" aria-checked="false">0.5 s</button>
+          <button type="button" class="seg-btn" data-value="1" aria-checked="false">1 s</button>
+        </div>
+        <span id="fadeHint" class="name-template-help"></span>
+      </div>
+
+      <div class="control-group">
         <label class="control-label" for="nameTemplateInput">File name</label>
         <input id="nameTemplateInput" class="trim-input name-template-input" type="text" spellcheck="false" />
         <span class="name-template-help">Tokens: {main} {intro} {outro} {profile} {date} {time} {clips}. Saved per profile.</span>

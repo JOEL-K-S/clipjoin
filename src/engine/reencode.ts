@@ -13,6 +13,7 @@ import {
 } from 'mediabunny';
 import { selectBestVideoCodec } from '../gpu';
 import { createSilentSamples, resampleAudioSample } from './audio';
+import { fadeFactor, inFadeZone } from './fade';
 import {
   assertClipDecodable,
   effectiveClipDuration,
@@ -49,6 +50,8 @@ export async function runWebCodecsReencode(
   onTelemetry?: TelemetryCallback,
   /** Optional linear gain per clip (loudness matching), same order as `clips`. */
   gains?: number[],
+  /** Fade to black/silence at both ends of every clip, in seconds (0 = off). */
+  fadeSec = 0,
 ): Promise<MixSegment[]> {
   clips.forEach(assertClipDecodable);
 
@@ -191,9 +194,17 @@ export async function runWebCodecsReencode(
               sample.rotation === 0 &&
               !sample.flip;
 
+            // Fade: darken the frame by drawing black over it with (1 - factor) opacity.
+            const fade = fadeFactor(relTs + dur / 2, clipEffDur, fadeSec);
+            const applyFade = () => {
+              if (fade >= 1) return;
+              ctx.fillStyle = `rgba(0, 0, 0, ${(1 - fade).toFixed(3)})`;
+              ctx.fillRect(0, 0, width, height);
+            };
+
             if (!cfrFps) {
               const shiftedTs = clipBaseTs + relTs;
-              if (exactMatch) {
+              if (exactMatch && fade >= 1) {
                 sample.setTimestamp(shiftedTs);
                 clipFramesPushed++;
                 await videoSource.add(sample);
@@ -201,6 +212,7 @@ export async function runWebCodecsReencode(
                 ctx.fillStyle = '#000000';
                 ctx.fillRect(0, 0, width, height);
                 sample.drawWithFit(ctx, { fit: 'contain' });
+                applyFade();
                 const normalized = new VideoSample(canvas, {
                   timestamp: shiftedTs,
                   duration: dur,
@@ -226,6 +238,7 @@ export async function runWebCodecsReencode(
                   ctx.fillStyle = '#000000';
                   ctx.fillRect(0, 0, width, height);
                   sample.drawWithFit(ctx, { fit: 'contain' });
+                  applyFade();
                   paintedCanvas = true;
                 }
                 const paced = new VideoSample(canvas, {
@@ -323,9 +336,15 @@ export async function runWebCodecsReencode(
             throwIfAborted(signal);
             const shiftedTs = Math.max(0, sample.timestamp - aBaseOffsetAnchor + aClipStart);
             const gain = gains?.[i] ?? 1;
+            const relStart = Math.max(0, sample.timestamp - aBaseOffsetAnchor);
+            const fading = inFadeZone(relStart, relStart + sample.duration, clipEffDur, fadeSec);
+            const envelope = fading
+              ? (offsetSec: number) => fadeFactor(relStart + offsetSec, clipEffDur, fadeSec)
+              : undefined;
             try {
               if (
                 gain === 1 &&
+                !fading &&
                 sample.sampleRate === targetSampleRate &&
                 sample.numberOfChannels === targetChannels
               ) {
@@ -341,6 +360,7 @@ export async function runWebCodecsReencode(
                   targetChannels,
                   shiftedTs,
                   gain,
+                  envelope,
                 );
                 try {
                   await audioSource.add(resampled);

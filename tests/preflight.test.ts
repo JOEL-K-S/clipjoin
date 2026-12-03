@@ -79,15 +79,15 @@ describe('chooseMixPlan', () => {
   });
 
   it('re-encodes the audio for loudness matching even when clips match', () => {
-    expect(chooseMixPlan('auto', analyzeCompatibility(matched), true)).toBe('audio');
+    expect(chooseMixPlan('auto', analyzeCompatibility(matched), { matchLoudness: true })).toBe('audio');
   });
 
   it('falls back to a full re-encode when the video differs', () => {
-    expect(chooseMixPlan('auto', analyzeCompatibility(videoDiff), true)).toBe('reencode');
+    expect(chooseMixPlan('auto', analyzeCompatibility(videoDiff), { matchLoudness: true })).toBe('reencode');
   });
 
   it('respects forced modes and ignores loudness matching in Lossless', () => {
-    expect(chooseMixPlan('copy', analyzeCompatibility(matched), true)).toBe('copy');
+    expect(chooseMixPlan('copy', analyzeCompatibility(matched), { matchLoudness: true })).toBe('copy');
     expect(chooseMixPlan('reencode', analyzeCompatibility(matched))).toBe('reencode');
   });
 
@@ -108,6 +108,21 @@ describe('chooseMixPlan', () => {
     expect(plan.kind).toBe('audio');
     expect(plan.label).toBe('Lossless video, audio re-encoded');
     expect(plan.detail).toMatch(/sample rate/);
-    expect(describeExportPlan('auto', analyzeCompatibility(matched), true).detail).toMatch(/match levels/);
+    expect(describeExportPlan('auto', analyzeCompatibility(matched), { matchLoudness: true }).detail).toMatch(
+      /match levels/,
+    );
+  });
+});
+
+describe('fades', () => {
+  const matched = [makeClip({ name: 'a.mp4' }), makeClip({ name: 'b.mp4', durationSec: 60 })];
+  it('force a full re-encode in Auto, but never override Lossless', () => {
+    const compat = analyzeCompatibility(matched);
+    expect(chooseMixPlan('auto', compat, { fadeSec: 0.5 })).toBe('reencode');
+    expect(chooseMixPlan('auto', compat, { fadeSec: 0 })).toBe('copy');
+    expect(chooseMixPlan('copy', compat, { fadeSec: 1 })).toBe('copy');
+    const plan = describeExportPlan('auto', compat, { fadeSec: 1 });
+    expect(plan.kind).toBe('reencode');
+    expect(plan.detail).toMatch(/1 s fades/);
   });
 });
