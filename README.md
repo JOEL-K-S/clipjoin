@@ -19,9 +19,12 @@
 
 ## Development & Build
 
+Requires Node 20+ and npm 10+.
+
 ```bash
 npm install
 npm run dev      # Start local dev server
+npm run typecheck # Type-check src/ and api/
 npm run build    # Type-check & build production dist/ + PWA Service Worker
 ```
 
