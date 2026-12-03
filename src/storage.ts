@@ -2,8 +2,12 @@ import type { ClipMetadata } from './types';
 
 export type PinnedSlot = 'intro' | 'outro';
 
+/** Profile that existing (pre-profile) saved intros/outros belong to. */
+export const DEFAULT_PROFILE = 'Default';
+
 interface StoredPinRecord {
-  slot: PinnedSlot;
+  /** Record key: "<profile>::<slot>", or a bare slot for records saved before profiles existed. */
+  slot: string;
   name: string;
   fileHandle?: FileSystemFileHandle;
   file?: File;
@@ -29,7 +33,45 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function savePinnedSlot(slot: PinnedSlot, clip: ClipMetadata): Promise<'handle' | 'file'> {
+function slotKey(profile: string, slot: PinnedSlot): string {
+  return `${profile}::${slot}`;
+}
+
+function getRecord(db: IDBDatabase, key: string): Promise<StoredPinRecord | undefined> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).get(key);
+    req.onsuccess = () => resolve(req.result as StoredPinRecord | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/** Record for a profile's slot; the Default profile also sees pre-profile records. */
+async function findRecord(
+  db: IDBDatabase,
+  profile: string,
+  slot: PinnedSlot,
+): Promise<StoredPinRecord | undefined> {
+  const rec = await getRecord(db, slotKey(profile, slot));
+  if (rec || profile !== DEFAULT_PROFILE) return rec;
+  return getRecord(db, slot);
+}
+
+function deleteKeys(db: IDBDatabase, keys: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    keys.forEach((k) => store.delete(k));
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function savePinnedSlot(
+  slot: PinnedSlot,
+  clip: ClipMetadata,
+  profile: string = DEFAULT_PROFILE,
+): Promise<'handle' | 'file'> {
   if (!clip.fileHandle && clip.sizeBytes > MAX_FALLBACK_FILE_BYTES) {
     throw new Error(
       'Without File System Access handles, only files under 180 MB can be pinned. Use the file picker button in Chrome/Edge to pin larger files.',
@@ -38,7 +80,7 @@ export async function savePinnedSlot(slot: PinnedSlot, clip: ClipMetadata): Prom
 
   const db = await openDb();
   const record: StoredPinRecord = {
-    slot,
+    slot: slotKey(profile, slot),
     name: clip.name,
     fileHandle: clip.fileHandle,
     file: clip.fileHandle ? undefined : clip.file,
@@ -51,24 +93,20 @@ export async function savePinnedSlot(slot: PinnedSlot, clip: ClipMetadata): Prom
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('Failed to save pinned clip'));
   });
+  if (profile === DEFAULT_PROFILE) await deleteKeys(db, [slot]);
   db.close();
 
   return clip.fileHandle ? 'handle' : 'file';
 }
 
-export async function getPinnedSummary(): Promise<{ intro: string | null; outro: string | null }> {
+export async function getPinnedSummary(
+  profile: string = DEFAULT_PROFILE,
+): Promise<{ intro: string | null; outro: string | null }> {
   try {
     const db = await openDb();
-    const records = await new Promise<StoredPinRecord[]>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).getAll();
-      req.onsuccess = () => resolve((req.result as StoredPinRecord[]) ?? []);
-      req.onerror = () => reject(req.error);
-    });
+    const intro = (await findRecord(db, profile, 'intro'))?.name ?? null;
+    const outro = (await findRecord(db, profile, 'outro'))?.name ?? null;
     db.close();
-
-    const intro = records.find((r) => r.slot === 'intro')?.name ?? null;
-    const outro = records.find((r) => r.slot === 'outro')?.name ?? null;
     return { intro, outro };
   } catch {
     return { intro: null, outro: null };
@@ -77,14 +115,10 @@ export async function getPinnedSummary(): Promise<{ intro: string | null; outro:
 
 export async function loadPinnedSlot(
   slot: PinnedSlot,
+  profile: string = DEFAULT_PROFILE,
 ): Promise<{ file: File; fileHandle?: FileSystemFileHandle } | null> {
   const db = await openDb();
-  const record = await new Promise<StoredPinRecord | undefined>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).get(slot);
-    req.onsuccess = () => resolve(req.result as StoredPinRecord | undefined);
-    req.onerror = () => reject(req.error);
-  });
+  const record = await findRecord(db, profile, slot);
   db.close();
 
   if (!record) return null;
@@ -110,13 +144,17 @@ export async function loadPinnedSlot(
   return record.file ? { file: record.file } : null;
 }
 
-export async function clearPinnedSlot(slot: PinnedSlot): Promise<void> {
+export async function clearPinnedSlot(slot: PinnedSlot, profile: string = DEFAULT_PROFILE): Promise<void> {
   const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).delete(slot);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  await deleteKeys(
+    db,
+    profile === DEFAULT_PROFILE ? [slotKey(profile, slot), slot] : [slotKey(profile, slot)],
+  );
   db.close();
+}
+
+/** Remove both saved clips of a profile (used when the profile is deleted). */
+export async function clearProfile(profile: string): Promise<void> {
+  await clearPinnedSlot('intro', profile);
+  await clearPinnedSlot('outro', profile);
 }
