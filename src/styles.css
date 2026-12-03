@@ -1499,3 +1499,21 @@ input.trim-input.name-template-input {
   font-size: 0.75rem;
   color: var(--text-secondary);
 }
+
+/* Restore last queue */
+.restore-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  margin-bottom: 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--blue-tint);
+  font-size: 0.82rem;
+}
+.restore-actions {
+  display: inline-flex;
+  gap: 0.4rem;
+}

@@ -1,6 +1,13 @@
 import './styles.css';
 import { buildChapters, formatYouTubeChapters, youTubeChapterWarnings } from './chapters';
 import { losslessPartStarts } from './engine/keyframes';
+import {
+  applySessionTrim,
+  describeSession,
+  matchFilesToEntries,
+  toSessionEntry,
+  type SavedSession,
+} from './session';
 import { grabFrame, thumbnailFileName, type ThumbnailFormat } from './thumbnail';
 import { buildBatchJobs, summarizeBatch, uniqueFileName, type BatchOutcome } from './batch';
 import { chooseMixPlan, describeExportPlan, preflightMix } from './engine/preflight';
@@ -11,8 +18,11 @@ import {
   clearPinnedSlot,
   clearProfile,
   DEFAULT_PROFILE,
+  fileFromHandle,
   getPinnedSummary,
   loadPinnedSlot,
+  loadQueueSession,
+  saveQueueSession,
   savePinnedSlot,
   type PinnedSlot,
 } from './storage';
@@ -83,6 +93,11 @@ import {
   copyChaptersBtn,
   batchBtn,
   batchInput,
+  restoreBanner,
+  restoreBtn,
+  restoreDismissBtn,
+  restoreInput,
+  restoreText,
   matchLoudnessHint,
   matchLoudnessInput,
   planBadge,
@@ -565,6 +580,7 @@ function recomputeAndRender(): void {
   compat = clips.length > 0 ? analyzeCompatibility(clips) : null;
   updateModeDescription();
   renderQueue();
+  onQueueChanged();
 }
 
 function moveClip(index: number, delta: number): void {
@@ -1280,6 +1296,7 @@ clearBtn.addEventListener('click', () => {
   openTrimIds.clear();
   updateModeDescription();
   renderQueue();
+  onQueueChanged();
 });
 
 // Window-wide file drag & drop
@@ -1638,6 +1655,125 @@ mixBtn.addEventListener('click', async () => {
  * with a 0-byte "video". Files with content (e.g. an overwritten original that the
  * aborted write left intact) are never touched.
  */
+// ---------- Save and restore the queue ----------
+
+/** Saving starts once the user has decided about the previous queue, or changed this one. */
+let sessionArmed = false;
+let restoring: {
+  session: SavedSession;
+  slots: Array<ClipMetadata | null>;
+  missing: number[];
+} | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function onQueueChanged(): void {
+  if (restoring) return;
+  if (!sessionArmed) {
+    sessionArmed = true;
+    restoreBanner.style.display = 'none';
+  }
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    const session: SavedSession = { savedAt: Date.now(), entries: clips.map(toSessionEntry) };
+    saveQueueSession(session).catch((err) => void logError('queue_save_error', err, 'storage'));
+  }, 400);
+}
+
+async function offerRestore(): Promise<void> {
+  const saved = await loadQueueSession();
+  if (!saved || clips.length > 0 || sessionArmed) {
+    sessionArmed = true;
+    return;
+  }
+  restoreText.textContent = `Pick up where you left off? Last queue: ${describeSession(saved)}.`;
+  restoreBtn.textContent = 'Restore';
+  restoreBanner.style.display = 'flex';
+  restoreBtn.onclick = () => void restoreSession(saved);
+  restoreDismissBtn.onclick = () => {
+    restoreBanner.style.display = 'none';
+    sessionArmed = true; // the old queue stays saved until this one changes
+  };
+}
+
+async function restoreSession(session: SavedSession): Promise<void> {
+  if (isBusy) return;
+  const stamp = Date.now();
+  const slots: Array<ClipMetadata | null> = [];
+  const missing: number[] = [];
+  restoring = { session, slots, missing };
+  restoreText.textContent = 'Restoring…';
+  for (let i = 0; i < session.entries.length; i++) {
+    const e = session.entries[i];
+    const file = e.fileHandle ? await fileFromHandle(e.fileHandle) : null;
+    let clip: ClipMetadata | null = null;
+    if (file) {
+      try {
+        clip = applySessionTrim(await probeVideoFile(file, `restored-${stamp}-${i}`, e.fileHandle), e);
+      } catch {
+        clip = null;
+      }
+    }
+    slots.push(clip);
+    if (!clip) missing.push(i);
+  }
+  finishOrAskForMissing();
+}
+
+function finishOrAskForMissing(): void {
+  if (!restoring) return;
+  const { session, slots, missing } = restoring;
+  clips = slots.filter((c): c is ClipMetadata => c !== null);
+  const stillMissing = missing.filter((i) => !slots[i]);
+  if (stillMissing.length === 0) {
+    finishRestore();
+    return;
+  }
+  // Keep the restored clips on screen while asking for the rest.
+  compat = clips.length > 0 ? analyzeCompatibility(clips) : null;
+  updateModeDescription();
+  renderQueue();
+  const names = [...new Set(stillMissing.map((i) => session.entries[i].name))];
+  restoreText.textContent = `${names.length} file${names.length === 1 ? '' : 's'} must be picked again (the browser didn't keep access): ${names.join(', ')}`;
+  restoreBtn.textContent = 'Locate files…';
+  restoreBtn.onclick = () => {
+    restoreInput.value = '';
+    restoreInput.click();
+  };
+  restoreDismissBtn.textContent = 'Skip';
+  restoreDismissBtn.onclick = () => finishRestore();
+}
+
+restoreInput.addEventListener('change', async () => {
+  if (!restoring) return;
+  const files = Array.from(restoreInput.files ?? []);
+  restoreInput.value = '';
+  const { session, slots, missing } = restoring;
+  const open = missing.filter((i) => !slots[i]);
+  const matches = matchFilesToEntries(session.entries, open, files);
+  const stamp = Date.now();
+  for (const [i, file] of matches) {
+    try {
+      slots[i] = applySessionTrim(await probeVideoFile(file, `restored-${stamp}-${i}`), session.entries[i]);
+    } catch {
+      // stays missing
+    }
+  }
+  finishOrAskForMissing();
+});
+
+function finishRestore(): void {
+  if (!restoring) return;
+  const count = clips.length;
+  const total = restoring.session.entries.length;
+  restoring = null;
+  restoreBanner.style.display = 'none';
+  restoreDismissBtn.textContent = 'Dismiss';
+  sessionArmed = true;
+  recomputeAndRender();
+  void logEvent({ event: 'queue_restored', context: { restored: count, total } });
+}
+
 // ---------- Thumbnail grab ----------
 
 const frameTimes = new Map<string, number>();
@@ -1935,3 +2071,4 @@ updateEnvironmentBadges((gpu) => {
 updateModeDescription();
 renderQueue();
 void refreshPinnedBar();
+void offerRestore();

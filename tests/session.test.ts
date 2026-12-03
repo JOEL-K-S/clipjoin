@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { applySessionTrim, describeSession, matchFilesToEntries, toSessionEntry } from '../src/session';
+import { makeClip } from './helpers';
+
+const fakeFile = (name: string, size: number) => ({ name, size, lastModified: 1 }) as File;
+
+describe('session entries', () => {
+  it('keeps trims and multi-part ranges', () => {
+    const clip = makeClip({
+      name: 'a.mp4',
+      durationSec: 60,
+      trimStart: 5,
+      trimEnd: 10,
+      extraRanges: [{ start: 20, end: 30 }],
+      file: fakeFile('a.mp4', 1_000_000),
+    });
+    const entry = toSessionEntry(clip);
+    expect(entry).toMatchObject({
+      name: 'a.mp4',
+      trimStart: 5,
+      trimEnd: 10,
+      extraRanges: [{ start: 20, end: 30 }],
+    });
+    const restored = applySessionTrim(makeClip({ durationSec: 60 }), entry);
+    expect([restored.trimStart, restored.trimEnd, restored.extraRanges]).toEqual([
+      5,
+      10,
+      [{ start: 20, end: 30 }],
+    ]);
+  });
+
+  it('clamps trims to a clip that got shorter and drops parts past its end', () => {
+    const entry = {
+      name: 'a',
+      sizeBytes: 1,
+      lastModified: 0,
+      trimStart: 5,
+      trimEnd: 50,
+      extraRanges: [{ start: 40, end: 45 }],
+    };
+    const restored = applySessionTrim(makeClip({ durationSec: 30 }), entry);
+    expect([restored.trimStart, restored.trimEnd, restored.extraRanges]).toEqual([5, 30, undefined]);
+  });
+});
+
+describe('matchFilesToEntries', () => {
+  const entries = [
+    { name: 'intro.mp4', sizeBytes: 10, lastModified: 0, trimStart: 0, trimEnd: 0 },
+    { name: 'main.mp4', sizeBytes: 20, lastModified: 0, trimStart: 0, trimEnd: 0 },
+    { name: 'intro.mp4', sizeBytes: 10, lastModified: 0, trimStart: 0, trimEnd: 0 },
+  ];
+
+  it('matches by name and size, and reuses a file for repeated clips', () => {
+    const intro = fakeFile('intro.mp4', 10);
+    const m = matchFilesToEntries(entries, [0, 1, 2], [intro, fakeFile('main.mp4', 99)]);
+    expect([...m.keys()]).toEqual([0, 2]);
+    expect(m.get(2)).toBe(intro);
+  });
+});
+
+describe('describeSession', () => {
+  it('says how many clips and how long ago', () => {
+    const now = 1_000_000_000;
+    const s = (mins: number, n: number) => ({
+      savedAt: now - mins * 60000,
+      entries: Array.from({ length: n }, () => entries0),
+    });
+    const entries0 = { name: 'a', sizeBytes: 1, lastModified: 0, trimStart: 0, trimEnd: 0 };
+    expect(describeSession(s(0, 1), now)).toBe('1 clip, saved just now');
+    expect(describeSession(s(5, 3), now)).toBe('3 clips, saved 5 min ago');
+    expect(describeSession(s(180, 2), now)).toBe('2 clips, saved 3 h ago');
+    expect(describeSession(s(60 * 48, 2), now)).toBe('2 clips, saved 2 d ago');
+  });
+});
