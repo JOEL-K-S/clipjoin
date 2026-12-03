@@ -196,9 +196,9 @@ export async function runWebCodecsReencode(
 
             // Fade: darken the frame by drawing black over it with (1 - factor) opacity.
             const fade = fadeFactor(relTs + dur / 2, clipEffDur, fadeSec);
-            const applyFade = () => {
-              if (fade >= 1) return;
-              ctx.fillStyle = `rgba(0, 0, 0, ${(1 - fade).toFixed(3)})`;
+            const applyFade = (f: number = fade) => {
+              if (f >= 1) return;
+              ctx.fillStyle = `rgba(0, 0, 0, ${(1 - f).toFixed(3)})`;
               ctx.fillRect(0, 0, width, height);
             };
 
@@ -230,16 +230,19 @@ export async function runWebCodecsReencode(
             } else {
               const sampleEndGrid = clipBaseTs + relTs + dur;
               let emitted = 0;
-              let paintedCanvas = false;
+              let paintedFade = -1; // fade level the canvas currently shows; -1 = not painted
 
               while (cfrFrameIdx * frameStep < sampleEndGrid - frameStep * 0.25 && emitted < 30) {
                 const gridTs = cfrFrameIdx * frameStep;
-                if (!paintedCanvas) {
+                // One source frame can fill several output frames (e.g. 24 fps into 60 fps),
+                // so the fade level is worked out for each output frame, not once per source frame.
+                const frameFade = fadeFactor(gridTs - clipBaseTs + frameStep / 2, clipEffDur, fadeSec);
+                if (paintedFade < 0 || Math.abs(frameFade - paintedFade) > 1e-3) {
                   ctx.fillStyle = '#000000';
                   ctx.fillRect(0, 0, width, height);
                   sample.drawWithFit(ctx, { fit: 'contain' });
-                  applyFade();
-                  paintedCanvas = true;
+                  applyFade(frameFade);
+                  paintedFade = frameFade;
                 }
                 const paced = new VideoSample(canvas, {
                   timestamp: gridTs,
@@ -310,8 +313,8 @@ export async function runWebCodecsReencode(
         if (!aTrack) {
           const silents = createSilentSamples(clipEffDur, aClipStart, targetSampleRate, targetChannels);
           for (const s of silents) {
-            throwIfAborted(signal);
             try {
+              throwIfAborted(signal);
               await audioSource.add(s);
               if (s.timestamp + s.duration > maxAudioEnd) {
                 maxAudioEnd = s.timestamp + s.duration;

@@ -14,6 +14,7 @@ export class LoudnessMeter {
   private ring: Float64Array[];
   private sinceHop = 0;
   private readonly blockPowers: number[] = [];
+  private readonly weights: number[];
 
   constructor(
     readonly sampleRate: number,
@@ -24,6 +25,7 @@ export class LoudnessMeter {
     this.filters = Array.from({ length: channels }, () => kWeighting(sampleRate));
     this.ring = Array.from({ length: channels }, () => new Float64Array(this.blockSize));
     this.channelSums = new Array(channels).fill(0);
+    this.weights = channelWeights(channels);
   }
 
   /** Feed interleaved f32 frames. */
@@ -42,10 +44,10 @@ export class LoudnessMeter {
       this.sinceHop++;
       if (this.filled >= this.blockSize && this.sinceHop >= this.hop) {
         this.sinceHop = 0;
-        // Channel weights are 1.0 for L/R/C (surround weighting ignored).
         let power = 0;
-        for (let ch = 0; ch < this.channels; ch++)
-          power += Math.max(0, this.channelSums[ch]) / this.blockSize;
+        for (let ch = 0; ch < this.channels; ch++) {
+          power += (this.weights[ch] * Math.max(0, this.channelSums[ch])) / this.blockSize;
+        }
         this.blockPowers.push(power);
       }
     }
@@ -61,6 +63,45 @@ export class LoudnessMeter {
     if (rel.length === 0) return null;
     return lufs(rel.reduce((a, b) => a + b, 0) / rel.length);
   }
+}
+
+/**
+ * BS.1770 channel weights for the usual WebCodecs/AAC channel orders: front channels 1.0,
+ * surround channels 1.41, LFE excluded. Layouts we don't recognise weigh every channel 1.0.
+ */
+export function channelWeights(channels: number): number[] {
+  const S = 1.41;
+  switch (channels) {
+    case 5: // L R C Ls Rs
+      return [1, 1, 1, S, S];
+    case 6: // 5.1: L R C LFE Ls Rs
+      return [1, 1, 1, 0, S, S];
+    case 8: // 7.1: L R C LFE Ls Rs Lb Rb
+      return [1, 1, 1, 0, S, S, S, S];
+    default:
+      return new Array(channels).fill(1);
+  }
+}
+
+/**
+ * Map interleaved frames to `dst` channels the same way the export does (see
+ * resampleAudioSample): mono is copied to every channel, a mono output averages all
+ * channels, otherwise channel k takes source channel min(k, src - 1).
+ */
+export function mapChannels(buf: Float32Array, src: number, dst: number): Float32Array {
+  if (src === dst) return buf;
+  const frames = buf.length / src;
+  const out = new Float32Array(frames * dst);
+  for (let f = 0; f < frames; f++) {
+    if (dst === 1) {
+      let sum = 0;
+      for (let c = 0; c < src; c++) sum += buf[f * src + c];
+      out[f] = sum / src;
+    } else {
+      for (let c = 0; c < dst; c++) out[f * dst + c] = buf[f * src + (src === 1 ? 0 : Math.min(c, src - 1))];
+    }
+  }
+  return out;
 }
 
 class Biquad {
@@ -120,7 +161,12 @@ const WINDOW_SEC = 5;
  * Measure a clip's loudness over its trim range. Clips over 5 minutes are sampled
  * (24 × 5 s windows spread across the range) so a 2-hour video takes seconds, not minutes.
  */
-export async function measureClipLoudness(clip: ClipMetadata, signal?: AbortSignal): Promise<number | null> {
+export async function measureClipLoudness(
+  clip: ClipMetadata,
+  signal?: AbortSignal,
+  /** Channel count of the export, so a mono clip is measured as it will sound in stereo. */
+  outputChannels?: number,
+): Promise<number | null> {
   if (!clip.hasAudio) return null;
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(clip.file) });
   try {
@@ -144,11 +190,12 @@ export async function measureClipLoudness(clip: ClipMetadata, signal?: AbortSign
       for await (const sample of sink.samples(ws, we)) {
         try {
           if (signal?.aborted) throw new DOMException('Mixing cancelled by user.', 'AbortError');
-          meter ??= new LoudnessMeter(sample.sampleRate, sample.numberOfChannels);
+          const dst = outputChannels ?? sample.numberOfChannels;
+          meter ??= new LoudnessMeter(sample.sampleRate, dst);
           const bytes = sample.allocationSize({ planeIndex: 0, format: 'f32' });
           const buf = new Float32Array(bytes / 4);
           sample.copyTo(buf, { planeIndex: 0, format: 'f32' });
-          meter.push(buf);
+          meter.push(mapChannels(buf, sample.numberOfChannels, dst));
         } finally {
           sample.close();
         }

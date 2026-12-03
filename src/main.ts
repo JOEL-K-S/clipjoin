@@ -5,6 +5,7 @@ import {
   applySessionTrim,
   describeSession,
   matchFilesToEntries,
+  mergeRestored,
   toSessionEntry,
   type SavedSession,
 } from './session';
@@ -205,8 +206,8 @@ function outputFileName(): string {
     activeProfile().template,
     {
       main: ref?.name ?? 'clipjoin',
-      intro: clips.length >= 3 && refIdx !== 0 ? clips[0].name : null,
-      outro: clips.length >= 3 && refIdx !== clips.length - 1 ? clips[clips.length - 1].name : null,
+      intro: clips.length >= 2 && refIdx !== 0 ? clips[0].name : null,
+      outro: clips.length >= 2 && refIdx !== clips.length - 1 ? clips[clips.length - 1].name : null,
       profile: profileState.active,
       date: new Date(),
       clips: clips.length,
@@ -868,6 +869,11 @@ function renderQueue(): void {
   mixBtn.disabled = isBusy || clips.length < 2;
   addIntroBtn.disabled = isBusy;
   batchBtn.disabled = isBusy;
+  // Switching or deleting a profile mid-export would change the pins and name under the job.
+  profileSelect.disabled = isBusy;
+  newProfileBtn.disabled = isBusy;
+  deleteProfileBtn.disabled = isBusy || profileState.active === DEFAULT_PROFILE;
+  nameTemplateInput.disabled = isBusy;
   addVideosBtn.disabled = isBusy;
   addOutroBtn.disabled = isBusy;
   applyPinnedBtn.disabled = isBusy || (!pinnedSummary.intro && !pinnedSummary.outro);
@@ -1707,6 +1713,8 @@ let restoring: {
   session: SavedSession;
   slots: Array<ClipMetadata | null>;
   missing: number[];
+  /** Slot clips already put in the queue (the user may edit the queue while we wait). */
+  shown: Set<ClipMetadata>;
 } | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1745,7 +1753,7 @@ async function restoreSession(session: SavedSession): Promise<void> {
   const stamp = Date.now();
   const slots: Array<ClipMetadata | null> = [];
   const missing: number[] = [];
-  restoring = { session, slots, missing };
+  restoring = { session, slots, missing, shown: new Set() };
   restoreText.textContent = 'Restoring…';
   for (let i = 0; i < session.entries.length; i++) {
     const e = session.entries[i];
@@ -1766,8 +1774,10 @@ async function restoreSession(session: SavedSession): Promise<void> {
 
 function finishOrAskForMissing(): void {
   if (!restoring) return;
-  const { session, slots, missing } = restoring;
-  clips = slots.filter((c): c is ClipMetadata => c !== null);
+  const { session, slots, missing, shown } = restoring;
+  // Keep any reordering, trims, removals or new clips the user made while files were missing.
+  clips = mergeRestored(clips, slots, shown);
+  slots.forEach((c) => c && shown.add(c));
   const stillMissing = missing.filter((i) => !slots[i]);
   if (stillMissing.length === 0) {
     finishRestore();
@@ -1982,6 +1992,9 @@ async function runBatch(files: File[]): Promise<void> {
             fileName = uniqueFileName(fileName, taken);
           handle = await dir.getFileHandle(fileName, { create: true });
         }
+        // Cancel may have been pressed while this video was being read or named; no worker
+        // existed then to receive it, so check before starting one.
+        if (cancelBtn.disabled) throw new DOMException('Cancelled', 'AbortError');
         lastTrackedProgress = null;
         const result = await runMixInWorker(handle, fileName, () => undefined, job.clips);
         activeWorker?.terminate();

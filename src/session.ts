@@ -35,12 +35,19 @@ export function applySessionTrim(clip: ClipMetadata, entry: SessionEntry): ClipM
   const extra = (entry.extraRanges ?? [])
     .map((r) => ({ start: clamp(r.start), end: clamp(r.end) }))
     .filter((r) => r.end - r.start >= 0.1);
-  const start = clamp(entry.trimStart);
-  const end = entry.trimEnd > 0 ? clamp(entry.trimEnd) : d;
+  let start = clamp(entry.trimStart);
+  let end = entry.trimEnd > 0 ? clamp(entry.trimEnd) : d;
+  if (end - start < 0.1) {
+    // The saved first part no longer fits (the file got shorter): fall back to the first
+    // surviving extra part, or to the whole clip, never to an empty range.
+    const next = extra.shift();
+    start = next ? next.start : 0;
+    end = next ? next.end : d;
+  }
   return {
     ...clip,
     trimStart: start,
-    trimEnd: end > start ? end : d,
+    trimEnd: end,
     extraRanges: extra.length ? extra : undefined,
   };
 }
@@ -76,4 +83,33 @@ export function describeSession(s: SavedSession, now = Date.now()): string {
           ? `${Math.round(mins / 60)} h ago`
           : `${Math.round(mins / 1440)} d ago`;
   return `${n} clip${n === 1 ? '' : 's'}, saved ${ago}`;
+}
+
+/**
+ * Put clips that were just located back into the queue without undoing what the user did
+ * meanwhile. `current` is the queue as it is now (it may have reordered, trimmed, removed
+ * or added clips); `slots` holds the restored clips by their saved position; `shown` is the
+ * set of slot clips already in the queue before. Each newly located clip goes in front of
+ * the first queued clip that was saved after it, or after the last one saved before it.
+ */
+export function mergeRestored<T>(current: T[], slots: Array<T | null>, shown: Set<T>): T[] {
+  const out = [...current];
+  const slotIndex = new Map<T, number>();
+  slots.forEach((c, i) => {
+    if (c) slotIndex.set(c, i);
+  });
+  slots.forEach((c, i) => {
+    if (!c || shown.has(c)) return;
+    const after = out.findIndex((x) => (slotIndex.get(x) ?? -1) > i);
+    if (after >= 0) {
+      out.splice(after, 0, c);
+      return;
+    }
+    let before = -1;
+    out.forEach((x, k) => {
+      if (slotIndex.has(x)) before = k;
+    });
+    out.splice(before + 1, 0, c);
+  });
+  return out;
 }

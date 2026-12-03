@@ -219,6 +219,15 @@ self.addEventListener(
         self.postMessage(payload);
       }
     } catch (err) {
+      // A failure before the muxer took the stream (preflight, loudness measuring, codec
+      // checks) would otherwise leave the file open and locked.
+      if (writableStream && !writableStream.locked) {
+        try {
+          await writableStream.abort();
+        } catch {
+          // already closed
+        }
+      }
       if (err instanceof DOMException && err.name === 'AbortError') {
         self.postMessage({ type: 'cancelled' } satisfies WorkerOutboundMessage);
       } else {

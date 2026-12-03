@@ -72,3 +72,33 @@ describe('describeSession', () => {
     expect(describeSession(s(60 * 48, 2), now)).toBe('2 clips, saved 2 d ago');
   });
 });
+
+describe('review fixes', () => {
+  it('never restores an empty trim when the file got shorter', async () => {
+    const { applySessionTrim } = await import('../src/session');
+    const entry = { name: 'a', sizeBytes: 1, lastModified: 0, trimStart: 40, trimEnd: 50 };
+    const r = applySessionTrim(makeClip({ durationSec: 30 }), entry);
+    expect([r.trimStart, r.trimEnd]).toEqual([0, 30]);
+    const withExtra = { ...entry, extraRanges: [{ start: 10, end: 20 }] };
+    const r2 = applySessionTrim(makeClip({ durationSec: 30 }), {
+      ...withExtra,
+      trimStart: 29.98,
+      trimEnd: 35,
+    });
+    expect([r2.trimStart, r2.trimEnd, r2.extraRanges]).toEqual([10, 20, undefined]);
+  });
+
+  it('merges located clips without dropping what the user changed meanwhile', async () => {
+    const { mergeRestored } = await import('../src/session');
+    const [a, b, c, d, x] = ['a', 'b', 'c', 'd', 'x'];
+    // a and c restored, b and d missing; user added x and swapped a/c meanwhile
+    const slots: Array<string | null> = [a, b, c, d];
+    const shown = new Set([a, c]);
+    // reordered by the user: located b goes before the first clip saved after it (c)
+    expect(mergeRestored([c, a, x], slots, shown)).toEqual([b, c, a, d, x]);
+    const out = mergeRestored([a, c, x], slots, shown);
+    expect(out).toEqual([a, b, c, d, x]);
+    // user removed c: it stays removed
+    expect(mergeRestored([a, x], [a, b, c, null], new Set([a, c]))).toEqual([a, b, x]);
+  });
+});
