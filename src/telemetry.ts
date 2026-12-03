@@ -154,6 +154,35 @@ export function serializeError(
   };
 }
 
+const SEND_KEY = 'cj-send-diagnostics';
+let sendOverride: boolean | null = null;
+
+/**
+ * Whether diagnostics are sent to /api/log. On by default, except for browsers that send
+ * Global Privacy Control. Logs are always kept locally for the Logs panel either way.
+ */
+export function isServerDiagnosticsEnabled(): boolean {
+  if (sendOverride !== null) return sendOverride;
+  try {
+    const v = localStorage.getItem(SEND_KEY);
+    if (v === '1') return true;
+    if (v === '0') return false;
+  } catch {
+    // fall through to the default
+  }
+  const nav = typeof navigator !== 'undefined' ? (navigator as { globalPrivacyControl?: boolean }) : null;
+  return !nav?.globalPrivacyControl;
+}
+
+export function setServerDiagnosticsEnabled(on: boolean): void {
+  sendOverride = on; // applies now even if storage is unavailable
+  try {
+    localStorage.setItem(SEND_KEY, on ? '1' : '0');
+  } catch {
+    // not remembered across visits
+  }
+}
+
 export async function logEvent(params: {
   event: string;
   level?: LogLevel;
@@ -181,6 +210,7 @@ export async function logEvent(params: {
   const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
   if (
     params.skipServer ||
+    !isServerDiagnosticsEnabled() ||
     (isAutomated && params.event === 'session_start') ||
     (typeof navigator !== 'undefined' && !navigator.onLine)
   ) {
@@ -251,11 +281,7 @@ export function initGlobalErrorHandlers(): void {
 
   window.addEventListener('error', (ev) => {
     const source = ev.filename ? `${ev.filename}:${ev.lineno}:${ev.colno}` : 'window.error';
-    void logError(
-      'uncaught_error',
-      ev.error ?? ev.message ?? 'Unknown window error',
-      source,
-    );
+    void logError('uncaught_error', ev.error ?? ev.message ?? 'Unknown window error', source);
   });
 
   window.addEventListener('unhandledrejection', (ev) => {

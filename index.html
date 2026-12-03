@@ -348,7 +348,7 @@
       </article>
       <article class="info-card">
         <h2>100% Offline, Zero Upload Privacy</h2>
-        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active. To fix bugs, ClipJoin sends basic diagnostics (errors, timings, codec details and approximate location from your IP address), never your videos or file names.</p>
+        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active. To fix bugs, ClipJoin sends basic diagnostics (errors, timings, codec details and approximate location from your IP address), never your videos or file names. You can turn this off in Logs.</p>
       </article>
       <article class="info-card">
         <h2>Preview-Free Trimming &amp; Encoding</h2>
@@ -363,6 +363,10 @@
         <div>
           <h3>Diagnostics &amp; Timing Logs</h3>
           <p class="caption" id="logsMetaLine">Session active · Local buffer ready</p>
+          <label class="check-row diag-toggle" for="sendDiagnosticsInput">
+            <input id="sendDiagnosticsInput" type="checkbox" />
+            <span>Send diagnostics to help fix bugs (errors, timings, codecs; never videos or file names)</span>
+          </label>
         </div>
         <div class="logs-actions">
           <button id="copyLogsBtn" class="btn-secondary btn-compact" type="button">Copy JSON</button>

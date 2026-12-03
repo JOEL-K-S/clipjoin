@@ -68,6 +68,7 @@ export const restoreDismissBtn = $<HTMLButtonElement>('restoreDismissBtn');
 export const restoreInput = $<HTMLInputElement>('restoreInput');
 export const fadeSegmented = $<HTMLDivElement>('fadeSegmented');
 export const fadeHint = $<HTMLSpanElement>('fadeHint');
+export const sendDiagnosticsInput = $<HTMLInputElement>('sendDiagnosticsInput');
 export const planBadge = $<HTMLDivElement>('planBadge');
 export const planLabel = $<HTMLElement>('planLabel');
 export const planDetail = $<HTMLSpanElement>('planDetail');
