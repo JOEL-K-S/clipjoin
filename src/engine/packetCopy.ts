@@ -1,14 +1,33 @@
 import {
   ALL_FORMATS,
+  AudioSampleSink,
+  AudioSampleSource,
   BlobSource,
   EncodedAudioPacketSource,
   EncodedPacketSink,
   EncodedVideoPacketSource,
   Input,
   Output,
+  type AudioCodec,
+  type AudioSample,
 } from 'mediabunny';
-import { effectiveClipDuration, throwIfAborted } from './common';
+import { createSilentSamples, resampleAudioSample } from './audio';
+import { effectiveClipDuration, throwIfAborted, wrapStageError } from './common';
 import type { ClipMetadata, MixSegment } from '../types';
+
+/**
+ * When set, video packets are still copied untouched but audio is decoded, resampled
+ * to one format, scaled by a per-clip gain and encoded again. Used when only the audio
+ * differs between clips, or when loudness matching is on.
+ */
+export interface AudioReencodePlan {
+  codec: AudioCodec;
+  sampleRate: number;
+  channels: number;
+  bitrate: number;
+  /** Linear gain per clip, same order as `clips`. */
+  gains: number[];
+}
 
 export async function runPacketCopy(
   clips: ClipMetadata[],
@@ -17,6 +36,7 @@ export async function runPacketCopy(
   totalDuration: number,
   signal: AbortSignal | undefined,
   report: (pct: number, stage: string, processedSec: number) => void,
+  audioPlan?: AudioReencodePlan,
 ): Promise<MixSegment[]> {
   const refClip = clips[refIndex] ?? clips[0];
   const headInput = new Input({
@@ -26,6 +46,7 @@ export async function runPacketCopy(
 
   let videoSource: EncodedVideoPacketSource;
   let audioSource: EncodedAudioPacketSource | null = null;
+  let audioSampleSource: AudioSampleSource | null = null;
   let videoDecoderConfig: VideoDecoderConfig | null = null;
   let audioDecoderConfig: AudioDecoderConfig | null = null;
 
@@ -48,7 +69,10 @@ export async function runPacketCopy(
     });
 
     const aTrack = await headInput.getPrimaryAudioTrack();
-    if (aTrack) {
+    if (audioPlan) {
+      audioSampleSource = new AudioSampleSource({ codec: audioPlan.codec, bitrate: audioPlan.bitrate });
+      output.addAudioTrack(audioSampleSource);
+    } else if (aTrack) {
       const aCodec = await aTrack.getCodec();
       if (aCodec) {
         audioDecoderConfig = await aTrack.getDecoderConfig();
@@ -138,7 +162,47 @@ export async function runPacketCopy(
         }
       };
 
+      const pumpAudioReencode = async (source: AudioSampleSource, plan: AudioReencodePlan) => {
+        const aClipStart = Math.max(clipOffset, maxAudioEnd);
+        // Audio starts where the video actually starts (keyframe-snapped) so they stay in sync.
+        const span = Math.max(0, trimEnd - actualStartRel);
+        const addOwned = async (sample: AudioSample) => {
+          try {
+            await source.add(sample);
+            if (sample.timestamp + sample.duration > maxAudioEnd)
+              maxAudioEnd = sample.timestamp + sample.duration;
+          } finally {
+            sample.close();
+          }
+        };
+        if (!aTrack || !clip.hasAudio) {
+          for (const s of createSilentSamples(span, aClipStart, plan.sampleRate, plan.channels)) {
+            throwIfAborted(signal);
+            await addOwned(s);
+          }
+          return;
+        }
+        const gain = plan.gains[i] ?? 1;
+        const aFirstTs = await aTrack.getFirstTimestamp();
+        const aStartAbs = aFirstTs + actualStartRel;
+        const aSink = new AudioSampleSink(aTrack);
+        try {
+          for await (const sample of aSink.samples(aStartAbs, aFirstTs + trimEnd)) {
+            try {
+              throwIfAborted(signal);
+              const shiftedTs = Math.max(0, sample.timestamp - aStartAbs + aClipStart);
+              await addOwned(resampleAudioSample(sample, plan.sampleRate, plan.channels, shiftedTs, gain));
+            } finally {
+              sample.close();
+            }
+          }
+        } catch (err) {
+          throw wrapStageError('Audio Decode', clip, err);
+        }
+      };
+
       const pumpAudio = async () => {
+        if (audioSampleSource && audioPlan) return pumpAudioReencode(audioSampleSource, audioPlan);
         if (!audioSource || !aTrack) return;
         const aSink = new EncodedPacketSink(aTrack);
         const aFirstTs = await aTrack.getFirstTimestamp();
@@ -181,5 +245,6 @@ export async function runPacketCopy(
 
   videoSource.close();
   audioSource?.close();
+  audioSampleSource?.close();
   return segments;
 }

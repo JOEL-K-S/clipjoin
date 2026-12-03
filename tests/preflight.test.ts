@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeExportPlan, preflightMix } from '../src/engine/preflight';
+import { chooseMixPlan, describeExportPlan, preflightMix } from '../src/engine/preflight';
 import { analyzeCompatibility } from '../src/probe';
 import { makeClip } from './helpers';
 
@@ -53,5 +53,61 @@ describe('describeExportPlan', () => {
     expect(plan.label).toBe('Full re-encode needed');
     expect(plan.detail).toMatch(/^small\.mp4: .*resolution/);
     expect(describeExportPlan('copy', analyzeCompatibility(mismatched)).label).toBe('Lossless not possible');
+  });
+});
+
+describe('chooseMixPlan', () => {
+  const matched = [makeClip({ name: 'a.mp4' }), makeClip({ name: 'b.mp4', durationSec: 60 })];
+  const audioOnly = [
+    makeClip({ name: 'main.mp4', durationSec: 60 }),
+    makeClip({ name: 'cd.mp4', sampleRate: 44100 }),
+  ];
+  const videoDiff = [
+    makeClip({ name: 'main.mp4', durationSec: 60 }),
+    makeClip({ name: 'sd.mp4', width: 640 }),
+  ];
+
+  it('copies everything when clips match', () => {
+    expect(chooseMixPlan('auto', analyzeCompatibility(matched))).toBe('copy');
+  });
+
+  it('keeps video lossless when only the audio differs', () => {
+    const compat = analyzeCompatibility(audioOnly);
+    expect(compat.canPacketCopy).toBe(false);
+    expect(compat.canCopyVideo).toBe(true);
+    expect(chooseMixPlan('auto', compat)).toBe('audio');
+  });
+
+  it('re-encodes the audio for loudness matching even when clips match', () => {
+    expect(chooseMixPlan('auto', analyzeCompatibility(matched), true)).toBe('audio');
+  });
+
+  it('falls back to a full re-encode when the video differs', () => {
+    expect(chooseMixPlan('auto', analyzeCompatibility(videoDiff), true)).toBe('reencode');
+  });
+
+  it('respects forced modes and ignores loudness matching in Lossless', () => {
+    expect(chooseMixPlan('copy', analyzeCompatibility(matched), true)).toBe('copy');
+    expect(chooseMixPlan('reencode', analyzeCompatibility(matched))).toBe('reencode');
+  });
+
+  it('needs audio decoders, but not video decoders, for the audio plan', () => {
+    const clips = [
+      makeClip({ name: 'main.mp4', durationSec: 60, canDecodeVideo: false }),
+      makeClip({ name: 'cd.mp4', sampleRate: 44100, canDecodeVideo: false }),
+    ];
+    expect(preflightMix(clips, 'auto', analyzeCompatibility(clips))).toBeNull();
+    clips[1].canDecodeAudio = false;
+    expect(preflightMix(clips, 'auto', analyzeCompatibility(clips))).toMatch(
+      /cannot decode audio codec .* cd\.mp4/,
+    );
+  });
+
+  it('describes the audio plan', () => {
+    const plan = describeExportPlan('auto', analyzeCompatibility(audioOnly));
+    expect(plan.kind).toBe('audio');
+    expect(plan.label).toBe('Lossless video, audio re-encoded');
+    expect(plan.detail).toMatch(/sample rate/);
+    expect(describeExportPlan('auto', analyzeCompatibility(matched), true).detail).toMatch(/match levels/);
   });
 });

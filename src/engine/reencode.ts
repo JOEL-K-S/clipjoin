@@ -47,6 +47,8 @@ export async function runWebCodecsReencode(
   report: (pct: number, stage: string, processedSec: number) => void,
   decoderAccel: 'no-preference' | 'prefer-software' = 'no-preference',
   onTelemetry?: TelemetryCallback,
+  /** Optional linear gain per clip (loudness matching), same order as `clips`. */
+  gains?: number[],
 ): Promise<MixSegment[]> {
   clips.forEach(assertClipDecodable);
 
@@ -320,15 +322,26 @@ export async function runWebCodecsReencode(
           for await (const sample of aSink.samples(aRangeStart, aRangeEnd)) {
             throwIfAborted(signal);
             const shiftedTs = Math.max(0, sample.timestamp - aBaseOffsetAnchor + aClipStart);
+            const gain = gains?.[i] ?? 1;
             try {
-              if (sample.sampleRate === targetSampleRate && sample.numberOfChannels === targetChannels) {
+              if (
+                gain === 1 &&
+                sample.sampleRate === targetSampleRate &&
+                sample.numberOfChannels === targetChannels
+              ) {
                 sample.setTimestamp(shiftedTs);
                 await audioSource.add(sample);
                 if (shiftedTs + sample.duration > maxAudioEnd) {
                   maxAudioEnd = shiftedTs + sample.duration;
                 }
               } else {
-                const resampled = resampleAudioSample(sample, targetSampleRate, targetChannels, shiftedTs);
+                const resampled = resampleAudioSample(
+                  sample,
+                  targetSampleRate,
+                  targetChannels,
+                  shiftedTs,
+                  gain,
+                );
                 try {
                   await audioSource.add(resampled);
                   if (resampled.timestamp + resampled.duration > maxAudioEnd) {

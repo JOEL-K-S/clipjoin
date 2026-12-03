@@ -8,6 +8,7 @@ import type {
   QualityPreset,
   TargetFps,
   TargetResolution,
+  UsedMode,
 } from './types';
 
 export interface WorkerStartMessage {
@@ -19,6 +20,7 @@ export interface WorkerStartMessage {
   targetFps: TargetFps;
   quality: QualityPreset;
   suggestedFileName: string;
+  matchLoudness?: boolean;
   saveHandle?: FileSystemFileHandle | null;
 }
 
@@ -46,7 +48,7 @@ export type WorkerOutboundMessage =
     }
   | {
       type: 'done';
-      usedMode: 'copy' | 'reencode';
+      usedMode: UsedMode;
       fileName: string;
       bytesWritten: number;
       elapsedSec: number;
@@ -134,9 +136,7 @@ self.addEventListener(
           },
         });
         const buffer = await blob.arrayBuffer();
-        const base = msg.clip.name
-          .replace(/\.[^.]+$/, '')
-          .replace(/(_matched)+$/i, '');
+        const base = msg.clip.name.replace(/\.[^.]+$/, '').replace(/(_matched)+$/i, '');
         const fileName = `${base}_matched.${msg.container}`;
         self.postMessage(
           {
@@ -180,6 +180,7 @@ self.addEventListener(
         targetFps: msg.targetFps,
         quality: msg.quality,
         suggestedFileName: msg.suggestedFileName,
+        matchLoudness: msg.matchLoudness,
         writableStream,
         signal: activeController.signal,
         onTelemetry: forwardTelemetry,
