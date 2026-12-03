@@ -1,3 +1,4 @@
+import { isTrimmed, keptDuration } from '../trimRanges';
 import type { ClipMetadata } from '../types';
 
 export const HTML_ESCAPES: Record<string, string> = {
@@ -53,9 +54,9 @@ export function fmtSize(bytes: number): string {
 }
 
 export function clipTrimmedDuration(c: ClipMetadata): number {
-  return Math.max(0, c.trimEnd - c.trimStart);
+  return keptDuration(c);
 }
 
 export function isClipTrimmed(c: ClipMetadata): boolean {
-  return c.trimStart > 0.05 || c.trimEnd < c.durationSec - 0.05;
+  return isTrimmed(c);
 }

@@ -7,6 +7,12 @@ export type TargetFps = 'match' | '24' | '30' | '60' | 'vfr';
 export type QualityPreset = 'compact' | 'balanced' | 'high';
 export type DiffTag = 'Codec' | 'SPS/PPS' | 'Res' | 'FPS' | 'Audio';
 
+/** A [start, end) part of a clip to keep, in seconds from the clip's start. */
+export interface TrimRange {
+  start: number;
+  end: number;
+}
+
 export interface ClipMetadata {
   id: string;
   file: File;
@@ -14,8 +20,11 @@ export interface ClipMetadata {
   name: string;
   sizeBytes: number;
   durationSec: number;
+  /** First kept range. Older code paths and the engines only look at this pair. */
   trimStart: number;
   trimEnd: number;
+  /** Further kept ranges after the first, sorted and non-overlapping. */
+  extraRanges?: TrimRange[];
   formatName: string;
   videoCodec: VideoCodec | null;
   videoCodecString: string | null;

@@ -1,4 +1,5 @@
 import { ALL_FORMATS, BlobSource, Input } from 'mediabunny';
+import { keptDuration } from './trimRanges';
 import type { ClipMetadata, CompatibilityReport, DiffTag, ProfileSummary } from './types';
 
 function toHex(bytes: AllowSharedBufferSource | undefined | null): string | null {
@@ -14,9 +15,7 @@ function toHex(bytes: AllowSharedBufferSource | undefined | null): string | null
 }
 
 function trimmedClipDuration(c: ClipMetadata): number {
-  const start = Math.max(0, c.trimStart || 0);
-  const end = Math.min(c.durationSec, c.trimEnd > 0 ? c.trimEnd : c.durationSec);
-  return Math.max(0, end - start);
+  return keptDuration(c);
 }
 
 function buildProfileKey(c: ClipMetadata): string {
