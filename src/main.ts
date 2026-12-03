@@ -1,10 +1,31 @@
 import './styles.css';
 import { buildChapters, formatYouTubeChapters, youTubeChapterWarnings } from './chapters';
 import { losslessPartStarts } from './engine/keyframes';
-import { describeExportPlan, preflightMix } from './engine/preflight';
+import {
+  applySessionTrim,
+  describeSession,
+  matchFilesToEntries,
+  toSessionEntry,
+  type SavedSession,
+} from './session';
+import { grabFrame, thumbnailFileName, type ThumbnailFormat } from './thumbnail';
+import { buildBatchJobs, summarizeBatch, uniqueFileName, type BatchOutcome } from './batch';
+import { chooseMixPlan, describeExportPlan, preflightMix, type PlanOptions } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
-import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
+import { applyNamingTemplate, loadProfiles, saveProfiles, type ProfileState } from './profiles';
+import {
+  clearPinnedSlot,
+  clearProfile,
+  DEFAULT_PROFILE,
+  fileFromHandle,
+  getPinnedSummary,
+  loadPinnedSlot,
+  loadQueueSession,
+  saveQueueSession,
+  savePinnedSlot,
+  type PinnedSlot,
+} from './storage';
 import {
   initGlobalErrorHandlers,
   logError,
@@ -23,6 +44,7 @@ import type {
   QualityPreset,
   TargetFps,
   TargetResolution,
+  UsedMode,
 } from './types';
 import type { WorkerNormalizeMessage, WorkerOutboundMessage, WorkerStartMessage } from './worker';
 import {
@@ -69,12 +91,41 @@ import {
   chaptersText,
   chaptersWarn,
   copyChaptersBtn,
+  batchBtn,
+  batchInput,
+  fadeHint,
+  fadeSegmented,
+  restoreBanner,
+  restoreBtn,
+  restoreDismissBtn,
+  restoreInput,
+  restoreText,
+  matchLoudnessHint,
+  matchLoudnessInput,
   planBadge,
   planDetail,
   planLabel,
+  cancelProfileBtn,
+  deleteProfileBtn,
+  namePreview,
+  nameTemplateInput,
+  newProfileBtn,
+  newProfileForm,
+  newProfileName,
+  pinnedEmpty,
+  profileSelect,
+  saveProfileBtn,
 } from './ui/dom';
 import { updateEnvironmentBadges } from './ui/environment';
-import { clipTrimmedDuration, escapeHtml, fmtDuration, fmtSize, fmtTimestampInput, isClipTrimmed, parseTimestampInput } from './ui/format';
+import {
+  clipTrimmedDuration,
+  escapeHtml,
+  fmtDuration,
+  fmtSize,
+  fmtTimestampInput,
+  isClipTrimmed,
+  parseTimestampInput,
+} from './ui/format';
 import { expandClipRanges, getRanges, setRanges, suggestNextRange } from './trimRanges';
 import { ICONS } from './ui/icons';
 import { initInstallPrompt } from './ui/installPrompt';
@@ -140,11 +191,107 @@ function setSegmentedDisabled(disabled: boolean): void {
   });
 }
 
+let profileState: ProfileState = loadProfiles();
+
+function activeProfile() {
+  return profileState.profiles.find((p) => p.name === profileState.active) ?? profileState.profiles[0];
+}
+
+/** Output file name from the active profile's template and the current queue. */
+function outputFileName(): string {
+  const refIdx = compat?.referenceIndex ?? 0;
+  const ref = clips[refIdx];
+  return applyNamingTemplate(
+    activeProfile().template,
+    {
+      main: ref?.name ?? 'clipjoin',
+      intro: clips.length >= 3 && refIdx !== 0 ? clips[0].name : null,
+      outro: clips.length >= 3 && refIdx !== clips.length - 1 ? clips[clips.length - 1].name : null,
+      profile: profileState.active,
+      date: new Date(),
+      clips: clips.length,
+    },
+    selectedContainer,
+  );
+}
+
+function updateNamePreview(): void {
+  namePreview.textContent = clips.length ? outputFileName() : '(add videos to preview)';
+}
+
+function renderProfileControls(): void {
+  profileSelect.innerHTML = '';
+  for (const p of profileState.profiles) {
+    const opt = document.createElement('option');
+    opt.value = p.name;
+    opt.textContent = p.name;
+    opt.selected = p.name === profileState.active;
+    profileSelect.appendChild(opt);
+  }
+  profileSelect.disabled = isBusy;
+  deleteProfileBtn.disabled = isBusy || profileState.active === DEFAULT_PROFILE;
+  if (document.activeElement !== nameTemplateInput) nameTemplateInput.value = activeProfile().template;
+  updateNamePreview();
+}
+
+profileSelect.addEventListener('change', () => {
+  profileState.active = profileSelect.value;
+  saveProfiles(profileState);
+  void refreshPinnedBar().then(renderQueue);
+});
+
+newProfileBtn.addEventListener('click', () => {
+  newProfileForm.style.display = 'inline-flex';
+  newProfileName.value = '';
+  newProfileName.focus();
+});
+
+cancelProfileBtn.addEventListener('click', () => {
+  newProfileForm.style.display = 'none';
+});
+
+function addProfile(): void {
+  const name = newProfileName.value.trim().slice(0, 40);
+  if (!name) return;
+  if (!profileState.profiles.some((p) => p.name === name)) {
+    profileState.profiles.push({ name, template: activeProfile().template });
+  }
+  profileState.active = name;
+  saveProfiles(profileState);
+  newProfileForm.style.display = 'none';
+  void refreshPinnedBar().then(renderQueue);
+}
+
+saveProfileBtn.addEventListener('click', addProfile);
+newProfileName.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') addProfile();
+  if (ev.key === 'Escape') newProfileForm.style.display = 'none';
+});
+
+deleteProfileBtn.addEventListener('click', async () => {
+  const name = profileState.active;
+  if (name === DEFAULT_PROFILE || isBusy) return;
+  await clearProfile(name);
+  profileState.profiles = profileState.profiles.filter((p) => p.name !== name);
+  profileState.active = DEFAULT_PROFILE;
+  saveProfiles(profileState);
+  await refreshPinnedBar();
+  renderQueue();
+});
+
+nameTemplateInput.addEventListener('input', () => {
+  activeProfile().template = nameTemplateInput.value;
+  saveProfiles(profileState);
+  updateNamePreview();
+});
+
 async function refreshPinnedBar(): Promise<void> {
-  pinnedSummary = await getPinnedSummary();
+  pinnedSummary = await getPinnedSummary(profileState.active);
   const hasAny = Boolean(pinnedSummary.intro || pinnedSummary.outro);
-  pinnedBar.style.display = hasAny ? 'flex' : 'none';
+  pinnedBar.style.display = 'flex';
+  pinnedEmpty.style.display = hasAny ? 'none' : 'inline';
   pinnedPills.innerHTML = '';
+  renderProfileControls();
 
   (['intro', 'outro'] as const).forEach((slot) => {
     const name = pinnedSummary[slot];
@@ -170,7 +317,7 @@ async function refreshPinnedBar(): Promise<void> {
     clearOne.disabled = isBusy;
     clearOne.addEventListener('click', async () => {
       if (isBusy) return;
-      await clearPinnedSlot(slot);
+      await clearPinnedSlot(slot, profileState.active);
       await refreshPinnedBar();
     });
 
@@ -183,7 +330,7 @@ async function refreshPinnedBar(): Promise<void> {
 
 async function pinClip(slot: PinnedSlot, clip: ClipMetadata): Promise<void> {
   try {
-    await savePinnedSlot(slot, clip);
+    await savePinnedSlot(slot, clip, profileState.active);
     await refreshPinnedBar();
     renderQueue();
   } catch (err) {
@@ -196,13 +343,13 @@ applyPinnedBtn.addEventListener('click', async () => {
   if (isBusy) return;
   const startMs = performance.now();
   try {
-    const introLoaded = await loadPinnedSlot('intro');
+    const introLoaded = await loadPinnedSlot('intro', profileState.active);
     if (introLoaded) {
       const id = `pinned-intro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const clip = await probeVideoFile(introLoaded.file, id, introLoaded.fileHandle);
       clips = [clip, ...clips];
     }
-    const outroLoaded = await loadPinnedSlot('outro');
+    const outroLoaded = await loadPinnedSlot('outro', profileState.active);
     if (outroLoaded) {
       const id = `pinned-outro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const clip = await probeVideoFile(outroLoaded.file, id, outroLoaded.fileHandle);
@@ -220,7 +367,10 @@ applyPinnedBtn.addEventListener('click', async () => {
   }
 });
 
-async function appendPendingFiles(items: PendingInputFile[], position: 'intro' | 'append' | 'outro'): Promise<void> {
+async function appendPendingFiles(
+  items: PendingInputFile[],
+  position: 'intro' | 'append' | 'outro',
+): Promise<void> {
   if (!items.length) return;
   const batchStart = performance.now();
   const probed: ClipMetadata[] = [];
@@ -323,7 +473,9 @@ function handleWorkerOutboundTelemetry(msg: Extract<WorkerOutboundMessage, { typ
 
 function estimateOutputBytes(): { bytes: number; label: string } {
   const willReencode =
-    selectedMode === 'reencode' || (selectedMode === 'auto' && Boolean(compat && !compat.canPacketCopy));
+    selectedMode === 'reencode' ||
+    (selectedMode === 'auto' &&
+      Boolean(compat && chooseMixPlan('auto', compat, planOptions()) === 'reencode'));
 
   if (!willReencode) {
     const bytes = clips.reduce((acc, c) => {
@@ -361,11 +513,13 @@ function updateEstimateUI(): void {
   if (clips.length < 2) {
     estimateRow.style.display = 'none';
     planBadge.style.display = 'none';
+    updateNamePreview();
     return;
   }
   estimateRow.style.display = 'flex';
   estimateVal.textContent = estimateOutputBytes().label;
   updatePlanBadge();
+  updateNamePreview();
 }
 
 function updatePlanBadge(): void {
@@ -373,9 +527,10 @@ function updatePlanBadge(): void {
     planBadge.style.display = 'none';
     return;
   }
-  const plan = describeExportPlan(selectedMode, analyzeCompatibility(expandClipRanges(clips)));
+  const plan = describeExportPlan(selectedMode, analyzeCompatibility(expandClipRanges(clips)), planOptions());
   planBadge.style.display = 'flex';
-  planBadge.classList.toggle('is-reencode', plan.kind !== 'lossless');
+  planBadge.classList.toggle('is-reencode', plan.kind === 'reencode');
+  planBadge.classList.toggle('is-audio', plan.kind === 'audio');
   planLabel.textContent = plan.label;
   planDetail.textContent = plan.detail;
 }
@@ -388,7 +543,8 @@ const snapCache = new Map<string, number[] | 'pending'>();
  */
 function losslessStartsFor(clip: ClipMetadata): number[] | null {
   if (!compat || clips.length < 2) return null;
-  if (describeExportPlan(selectedMode, compat).kind !== 'lossless') return null;
+  // Audio-only re-encode still copies video packets, so the keyframe snap applies.
+  if (describeExportPlan(selectedMode, compat, planOptions()).kind === 'reencode') return null;
   if (!isClipTrimmed(clip)) return null;
   const key = `${clip.id}|${JSON.stringify(getRanges(clip))}`;
   const cached = snapCache.get(key);
@@ -423,6 +579,7 @@ function recomputeAndRender(): void {
   compat = clips.length > 0 ? analyzeCompatibility(clips) : null;
   updateModeDescription();
   renderQueue();
+  onQueueChanged();
 }
 
 function moveClip(index: number, delta: number): void {
@@ -602,9 +759,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
           onTelemetry: handleMixerTelemetry,
           onProgress: updateProgressUI,
         });
-        const base = targetClip.name
-          .replace(/\.[^.]+$/, '')
-          .replace(/(_matched)+$/i, '');
+        const base = targetClip.name.replace(/\.[^.]+$/, '').replace(/(_matched)+$/i, '');
         normalizedFile = new File([blob], `${base}_matched.${selectedContainer}`, {
           type: blob.type,
         });
@@ -712,9 +867,11 @@ function renderQueue(): void {
   clearBtn.disabled = isBusy || clips.length === 0;
   mixBtn.disabled = isBusy || clips.length < 2;
   addIntroBtn.disabled = isBusy;
+  batchBtn.disabled = isBusy;
   addVideosBtn.disabled = isBusy;
   addOutroBtn.disabled = isBusy;
   applyPinnedBtn.disabled = isBusy || (!pinnedSummary.intro && !pinnedSummary.outro);
+  updateMatchLoudnessControl();
   setSegmentedDisabled(isBusy);
   updateEstimateUI();
   renderProfileBar();
@@ -938,6 +1095,15 @@ function renderQueue(): void {
           }</span>
           <button type="button" class="trim-reset-btn" ${isBusy || !trimmed ? 'disabled' : ''}>Reset</button>
         </div>
+        <div class="trim-frame">
+          <label class="trim-field">
+            <span>Frame at</span>
+            <input type="text" class="trim-input trim-frame-input" value="${fmtTimestampInput(frameTimes.get(c.id) ?? ranges[0].start)}" />
+          </label>
+          <button type="button" class="trim-frame-btn" data-format="jpeg" title="Save this frame as a JPG thumbnail">Save JPG</button>
+          <button type="button" class="trim-frame-btn" data-format="png" title="Save this frame as a lossless PNG">Save PNG</button>
+          <span class="trim-frame-status" role="status"></span>
+        </div>
       `;
 
       const commitTrim = () => {
@@ -957,12 +1123,12 @@ function renderQueue(): void {
       drawer.addEventListener('focusout', (ev) => {
         const next = ev.relatedTarget as Node | null;
         if (next && drawer.contains(next)) return;
-        const edited = Array.from(drawer.querySelectorAll<HTMLInputElement>('.trim-input')).some(
+        const edited = Array.from(drawer.querySelectorAll<HTMLInputElement>('.trim-range .trim-input')).some(
           (el) => el.value !== el.defaultValue,
         );
         if (edited) commitTrim();
       });
-      drawer.querySelectorAll<HTMLInputElement>('.trim-input').forEach((input) => {
+      drawer.querySelectorAll<HTMLInputElement>('.trim-range .trim-input').forEach((input) => {
         input.addEventListener('keydown', (ev) => {
           if (ev.key === 'Enter') {
             ev.preventDefault();
@@ -989,6 +1155,26 @@ function renderQueue(): void {
         recomputeAndRender();
       });
 
+      const frameInput = drawer.querySelector('.trim-frame-input') as HTMLInputElement;
+      const frameStatus = drawer.querySelector('.trim-frame-status') as HTMLSpanElement;
+      frameInput.addEventListener('change', () => {
+        frameTimes.set(c.id, clampFrameTime(c, parseTimestampInput(frameInput.value, ranges[0].start)));
+      });
+      frameInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          (drawer.querySelector('.trim-frame-btn') as HTMLButtonElement).click();
+        }
+      });
+      drawer.querySelectorAll<HTMLButtonElement>('.trim-frame-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const t = clampFrameTime(c, parseTimestampInput(frameInput.value, ranges[0].start));
+          frameTimes.set(c.id, t);
+          frameInput.value = fmtTimestampInput(t);
+          void saveFrame(c, t, btn.dataset.format === 'png' ? 'png' : 'jpeg', frameStatus);
+        });
+      });
+
       (drawer.querySelector('.trim-reset-btn') as HTMLButtonElement).addEventListener('click', () => {
         setRanges(c, [{ start: 0, end: c.durationSec }]);
         recomputeAndRender();
@@ -1001,9 +1187,94 @@ function renderQueue(): void {
   });
 }
 
+const MATCH_LOUDNESS_KEY = 'cj-match-loudness';
+function readMatchLoudnessPref(): boolean {
+  try {
+    return localStorage.getItem(MATCH_LOUDNESS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+matchLoudnessInput.checked = readMatchLoudnessPref();
+
+/** Loudness matching needs audio re-encoding, so it is off in Lossless mode. */
+function matchLoudnessActive(): boolean {
+  return matchLoudnessInput.checked && selectedMode !== 'copy';
+}
+
+const FADE_KEY = 'cj-fade-sec';
+let selectedFade = 0;
+try {
+  const v = Number(localStorage.getItem(FADE_KEY));
+  if ([0, 0.5, 1].includes(v)) selectedFade = v;
+} catch {
+  // keep default
+}
+
+/** Fades need every frame re-encoded, so they are off in Lossless mode. */
+function fadeActive(): number {
+  return selectedMode === 'copy' ? 0 : selectedFade;
+}
+
+function planOptions(): PlanOptions {
+  return { matchLoudness: matchLoudnessActive(), fadeSec: fadeActive() };
+}
+
+function updateFadeControl(): void {
+  const lossless = selectedMode === 'copy';
+  fadeSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
+    b.disabled = lossless || isBusy;
+    const on = Number(b.dataset.value) === selectedFade;
+    b.classList.toggle('is-active', on);
+    b.setAttribute('aria-checked', String(on));
+  });
+  fadeHint.textContent = lossless
+    ? 'Not available in Lossless mode, because fades re-encode every frame.'
+    : 'Dip to black and silence at every join. Turns on a full re-encode.';
+}
+
+fadeSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    if (b.disabled) return;
+    selectedFade = Number(b.dataset.value);
+    try {
+      localStorage.setItem(FADE_KEY, String(selectedFade));
+    } catch {
+      // not remembered
+    }
+    snapCache.clear();
+    updateModeDescription();
+    renderQueue();
+  });
+});
+
+function updateMatchLoudnessControl(): void {
+  updateFadeControl();
+  const lossless = selectedMode === 'copy';
+  matchLoudnessInput.disabled = lossless || isBusy;
+  matchLoudnessInput.closest('.check-row')?.classList.toggle('is-disabled', lossless);
+  matchLoudnessHint.textContent = lossless
+    ? 'Not available in Lossless mode, because matching levels re-encodes the audio.'
+    : 'Evens out quiet and loud clips. Video stays lossless when it can; only the audio is re-encoded.';
+}
+
+matchLoudnessInput.addEventListener('change', () => {
+  try {
+    localStorage.setItem(MATCH_LOUDNESS_KEY, matchLoudnessInput.checked ? '1' : '0');
+  } catch {
+    // Storage unavailable: the choice just isn't remembered.
+  }
+  snapCache.clear();
+  renderQueue();
+  updateEstimateUI();
+});
+
 function updateModeDescription(): void {
+  updateMatchLoudnessControl();
   const showReencodeControls =
-    selectedMode === 'reencode' || (selectedMode === 'auto' && Boolean(compat && !compat.canPacketCopy));
+    selectedMode === 'reencode' ||
+    (selectedMode === 'auto' &&
+      Boolean(compat && chooseMixPlan('auto', compat, planOptions()) === 'reencode'));
 
   if (selectedMode === 'auto') {
     modeDesc.textContent =
@@ -1012,7 +1283,8 @@ function updateModeDescription(): void {
     modeDesc.textContent =
       'Zero re-encoding. Fastest possible merge; requires identical codecs, dimensions, FPS, and audio settings.';
   } else {
-    modeDesc.textContent = 'Decodes and re-encodes every clip into a unified stream at the chosen resolution and FPS.';
+    modeDesc.textContent =
+      'Decodes and re-encodes every clip into a unified stream at the chosen resolution and FPS.';
   }
 
   reencodeOptions.style.display = showReencodeControls ? 'flex' : 'none';
@@ -1071,6 +1343,7 @@ clearBtn.addEventListener('click', () => {
   openTrimIds.clear();
   updateModeDescription();
   renderQueue();
+  onQueueChanged();
 });
 
 // Window-wide file drag & drop
@@ -1118,9 +1391,15 @@ function updateProgressUI(p: MixProgress): void {
   jobEtaLabel.textContent = p.etaSec !== null ? fmtDuration(p.etaSec) : '--';
 }
 
-function finishSuccessUI(usedMode: 'copy' | 'reencode', fileName: string, blob?: Blob): void {
+function finishSuccessUI(usedMode: UsedMode, fileName: string, blob?: Blob): void {
   cancelBtn.style.display = 'none';
-  jobStatusLabel.textContent = `Completed · ${usedMode === 'copy' ? 'Lossless' : 'Re-encoded'}`;
+  jobStatusLabel.textContent = `Completed · ${
+    usedMode === 'copy'
+      ? 'Lossless'
+      : usedMode === 'audio'
+        ? 'Lossless video, audio re-encoded'
+        : 'Re-encoded'
+  }`;
 
   if (blob) {
     fallbackDownloadUrl = URL.createObjectURL(blob);
@@ -1135,8 +1414,9 @@ function runMixInWorker(
   saveHandle: FileSystemFileHandle | null,
   suggestedFileName: string,
   onWorkerActive: () => void,
+  jobClips: ClipMetadata[] = expandClipRanges(clips),
 ): Promise<{
-  usedMode: 'copy' | 'reencode';
+  usedMode: UsedMode;
   fileName: string;
   bytesWritten: number;
   elapsedSec: number;
@@ -1182,13 +1462,15 @@ function runMixInWorker(
 
     const payload: WorkerStartMessage = {
       type: 'start',
-      clips: expandClipRanges(clips),
+      clips: jobClips,
       mode: selectedMode,
       container: selectedContainer,
       targetResolution: selectedResolution,
       targetFps: selectedFps,
       quality: selectedQuality,
       suggestedFileName,
+      matchLoudness: matchLoudnessActive(),
+      fadeSec: fadeActive(),
       saveHandle,
     };
 
@@ -1205,7 +1487,7 @@ mixBtn.addEventListener('click', async () => {
 
   // Refuse jobs that can't succeed before the save dialog creates an output file.
   const jobClips = expandClipRanges(clips);
-  const preflightError = preflightMix(jobClips, selectedMode, analyzeCompatibility(jobClips));
+  const preflightError = preflightMix(jobClips, selectedMode, analyzeCompatibility(jobClips), planOptions());
   if (preflightError) {
     progressBox.classList.add('active');
     jobStatusLabel.textContent = 'Cannot Export';
@@ -1217,9 +1499,7 @@ mixBtn.addEventListener('click', async () => {
     return;
   }
 
-  const ref = clips[compat?.referenceIndex ?? 0];
-  const baseName = ref.name.replace(/\.[^.]+$/, '');
-  const suggestedFileName = `${baseName}_mixed.${selectedContainer}`;
+  const suggestedFileName = outputFileName();
 
   let saveHandle: FileSystemFileHandle | null = null;
   if (typeof window.showSaveFilePicker === 'function') {
@@ -1277,7 +1557,7 @@ mixBtn.addEventListener('click', async () => {
   });
 
   try {
-    let usedMode: 'copy' | 'reencode';
+    let usedMode: UsedMode;
     let fileName: string;
     let bytesWritten: number;
     let elapsedSec: number;
@@ -1318,6 +1598,8 @@ mixBtn.addEventListener('click', async () => {
         targetFps: selectedFps,
         quality: selectedQuality,
         suggestedFileName,
+        matchLoudness: matchLoudnessActive(),
+        fadeSec: fadeActive(),
         writableStream,
         signal: activeAbort.signal,
         onTelemetry: handleMixerTelemetry,
@@ -1339,8 +1621,7 @@ mixBtn.addEventListener('click', async () => {
       timings: {
         totalWallMs: Math.round(performance.now() - jobStart),
         elapsedSec: Number(elapsedSec.toFixed(2)),
-        speedMultiplier:
-          elapsedSec > 0 ? Number((totalInputDur / elapsedSec).toFixed(2)) : null,
+        speedMultiplier: elapsedSec > 0 ? Number((totalInputDur / elapsedSec).toFixed(2)) : null,
         bytesWritten,
       },
       context: {
@@ -1418,6 +1699,357 @@ mixBtn.addEventListener('click', async () => {
  * with a 0-byte "video". Files with content (e.g. an overwritten original that the
  * aborted write left intact) are never touched.
  */
+// ---------- Save and restore the queue ----------
+
+/** Saving starts once the user has decided about the previous queue, or changed this one. */
+let sessionArmed = false;
+let restoring: {
+  session: SavedSession;
+  slots: Array<ClipMetadata | null>;
+  missing: number[];
+} | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function onQueueChanged(): void {
+  if (restoring) return;
+  if (!sessionArmed) {
+    sessionArmed = true;
+    restoreBanner.style.display = 'none';
+  }
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    const session: SavedSession = { savedAt: Date.now(), entries: clips.map(toSessionEntry) };
+    saveQueueSession(session).catch((err) => void logError('queue_save_error', err, 'storage'));
+  }, 400);
+}
+
+async function offerRestore(): Promise<void> {
+  const saved = await loadQueueSession();
+  if (!saved || clips.length > 0 || sessionArmed) {
+    sessionArmed = true;
+    return;
+  }
+  restoreText.textContent = `Pick up where you left off? Last queue: ${describeSession(saved)}.`;
+  restoreBtn.textContent = 'Restore';
+  restoreBanner.style.display = 'flex';
+  restoreBtn.onclick = () => void restoreSession(saved);
+  restoreDismissBtn.onclick = () => {
+    restoreBanner.style.display = 'none';
+    sessionArmed = true; // the old queue stays saved until this one changes
+  };
+}
+
+async function restoreSession(session: SavedSession): Promise<void> {
+  if (isBusy) return;
+  const stamp = Date.now();
+  const slots: Array<ClipMetadata | null> = [];
+  const missing: number[] = [];
+  restoring = { session, slots, missing };
+  restoreText.textContent = 'Restoring…';
+  for (let i = 0; i < session.entries.length; i++) {
+    const e = session.entries[i];
+    const file = e.fileHandle ? await fileFromHandle(e.fileHandle) : null;
+    let clip: ClipMetadata | null = null;
+    if (file) {
+      try {
+        clip = applySessionTrim(await probeVideoFile(file, `restored-${stamp}-${i}`, e.fileHandle), e);
+      } catch {
+        clip = null;
+      }
+    }
+    slots.push(clip);
+    if (!clip) missing.push(i);
+  }
+  finishOrAskForMissing();
+}
+
+function finishOrAskForMissing(): void {
+  if (!restoring) return;
+  const { session, slots, missing } = restoring;
+  clips = slots.filter((c): c is ClipMetadata => c !== null);
+  const stillMissing = missing.filter((i) => !slots[i]);
+  if (stillMissing.length === 0) {
+    finishRestore();
+    return;
+  }
+  // Keep the restored clips on screen while asking for the rest.
+  compat = clips.length > 0 ? analyzeCompatibility(clips) : null;
+  updateModeDescription();
+  renderQueue();
+  const names = [...new Set(stillMissing.map((i) => session.entries[i].name))];
+  restoreText.textContent = `${names.length} file${names.length === 1 ? '' : 's'} must be picked again (the browser didn't keep access): ${names.join(', ')}`;
+  restoreBtn.textContent = 'Locate files…';
+  restoreBtn.onclick = () => {
+    restoreInput.value = '';
+    restoreInput.click();
+  };
+  restoreDismissBtn.textContent = 'Skip';
+  restoreDismissBtn.onclick = () => finishRestore();
+}
+
+restoreInput.addEventListener('change', async () => {
+  if (!restoring) return;
+  const files = Array.from(restoreInput.files ?? []);
+  restoreInput.value = '';
+  const { session, slots, missing } = restoring;
+  const open = missing.filter((i) => !slots[i]);
+  const matches = matchFilesToEntries(session.entries, open, files);
+  const stamp = Date.now();
+  for (const [i, file] of matches) {
+    try {
+      slots[i] = applySessionTrim(await probeVideoFile(file, `restored-${stamp}-${i}`), session.entries[i]);
+    } catch {
+      // stays missing
+    }
+  }
+  finishOrAskForMissing();
+});
+
+function finishRestore(): void {
+  if (!restoring) return;
+  const count = clips.length;
+  const total = restoring.session.entries.length;
+  restoring = null;
+  restoreBanner.style.display = 'none';
+  restoreDismissBtn.textContent = 'Dismiss';
+  sessionArmed = true;
+  recomputeAndRender();
+  void logEvent({ event: 'queue_restored', context: { restored: count, total } });
+}
+
+// ---------- Thumbnail grab ----------
+
+const frameTimes = new Map<string, number>();
+
+function clampFrameTime(clip: ClipMetadata, t: number): number {
+  return Math.min(Math.max(0, t), Math.max(0, clip.durationSec - 0.05));
+}
+
+async function saveFrame(
+  clip: ClipMetadata,
+  timeSec: number,
+  format: ThumbnailFormat,
+  statusEl: HTMLElement,
+): Promise<void> {
+  const name = thumbnailFileName(clip.name, timeSec, format);
+  let handle: FileSystemFileHandle | null = null;
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [
+          format === 'png'
+            ? { description: 'PNG image', accept: { 'image/png': ['.png'] } }
+            : { description: 'JPEG image', accept: { 'image/jpeg': ['.jpg', '.jpeg'] } },
+        ],
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      handle = null;
+    }
+  }
+  statusEl.textContent = 'Grabbing frame…';
+  try {
+    const blob = await grabFrame(clip.file, timeSec, format);
+    if (handle) {
+      const w = await handle.createWritable();
+      await w.write(blob);
+      await w.close();
+    } else {
+      downloadBlob(blob, name);
+    }
+    statusEl.textContent = `Saved ${handle?.name ?? name}`;
+    void logEvent({ event: 'thumbnail_saved', context: { format, bytes: blob.size } });
+  } catch (err) {
+    if (handle) await removeEmptyOutput(handle);
+    statusEl.textContent = `Could not save the frame: ${err instanceof Error ? err.message : String(err)}`;
+    void logError('thumbnail_error', err, 'grabFrame', { fileName: clip.name });
+  }
+}
+
+// ---------- Batch: the saved intro/outro around many main videos ----------
+
+interface DirectoryPickerWindow {
+  showDirectoryPicker?: (options?: {
+    mode?: 'read' | 'readwrite';
+    id?: string;
+  }) => Promise<FileSystemDirectoryHandle>;
+}
+
+batchBtn.addEventListener('click', async () => {
+  if (isBusy) return;
+  const [introSaved, outroSaved] = await Promise.all([
+    loadPinnedSlot('intro', profileState.active),
+    loadPinnedSlot('outro', profileState.active),
+  ]);
+  if (!introSaved && !outroSaved) {
+    alert(
+      `Batch export puts the saved intro and outro of the "${profileState.active}" profile around each video you pick.\n\nSave an intro or outro first: add it, then use the pin button on the clip.`,
+    );
+    return;
+  }
+  batchInput.value = '';
+  batchInput.click();
+});
+
+batchInput.addEventListener('change', () => {
+  const files = Array.from(batchInput.files ?? []);
+  batchInput.value = '';
+  if (files.length) void runBatch(files);
+});
+
+async function runBatch(files: File[]): Promise<void> {
+  if (isBusy) return;
+  // Pick where to save first, while the click still counts as a user gesture.
+  let dir: FileSystemDirectoryHandle | null = null;
+  const picker = (window as unknown as DirectoryPickerWindow).showDirectoryPicker;
+  if (typeof picker === 'function') {
+    try {
+      dir = await picker.call(window, { mode: 'readwrite', id: 'clipjoin-batch' });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      void logError('batch_dir_picker_error', err, 'showDirectoryPicker');
+      dir = null; // fall back to downloads
+    }
+  }
+
+  const jobStart = performance.now();
+  isBusy = true;
+  renderQueue();
+  await acquireWakeLock();
+  progressBox.classList.add('active');
+  chaptersBox.style.display = 'none';
+  jobError.style.display = 'none';
+  downloadFallbackBtn.style.display = 'none';
+  cancelBtn.style.display = 'inline-flex';
+  cancelBtn.disabled = false;
+  jobStatusLabel.textContent = 'Batch · reading files…';
+
+  const outcomes: BatchOutcome[] = [];
+  let cancelled = false;
+  const taken = new Set<string>();
+  const stamp = Date.now();
+  try {
+    const introSaved = await loadPinnedSlot('intro', profileState.active);
+    const outroSaved = await loadPinnedSlot('outro', profileState.active);
+    const intro = introSaved
+      ? await probeVideoFile(introSaved.file, `batch-intro-${stamp}`, introSaved.fileHandle)
+      : null;
+    const outro = outroSaved
+      ? await probeVideoFile(outroSaved.file, `batch-outro-${stamp}`, outroSaved.fileHandle)
+      : null;
+
+    for (let k = 0; k < files.length; k++) {
+      if (cancelBtn.disabled) {
+        cancelled = true;
+        break;
+      }
+      const file = files[k];
+      jobStatusLabel.textContent = `Batch ${k + 1}/${files.length} · ${file.name}`;
+      let fileName = file.name;
+      let handle: FileSystemFileHandle | null = null;
+      try {
+        const main = await probeVideoFile(file, `batch-${stamp}-${k}`);
+        const [job] = buildBatchJobs([main], intro, outro);
+        fileName = uniqueFileName(
+          applyNamingTemplate(
+            activeProfile().template,
+            {
+              main: main.name,
+              intro: intro?.name ?? null,
+              outro: outro?.name ?? null,
+              profile: profileState.active,
+              date: new Date(),
+              clips: job.clips.length,
+            },
+            selectedContainer,
+          ),
+          taken,
+        );
+        const jobCompat = analyzeCompatibility(job.clips);
+        const problem = preflightMix(job.clips, selectedMode, jobCompat, planOptions());
+        if (problem) throw new Error(problem);
+
+        if (dir) {
+          // Never overwrite a file that is already in the folder.
+          while (
+            await dir.getFileHandle(fileName).then(
+              () => true,
+              () => false,
+            )
+          )
+            fileName = uniqueFileName(fileName, taken);
+          handle = await dir.getFileHandle(fileName, { create: true });
+        }
+        lastTrackedProgress = null;
+        const result = await runMixInWorker(handle, fileName, () => undefined, job.clips);
+        activeWorker?.terminate();
+        activeWorker = null;
+        if (!handle && result.blob) downloadBlob(result.blob, fileName);
+        outcomes.push({ name: fileName, ok: true });
+      } catch (err) {
+        activeWorker?.terminate();
+        activeWorker = null;
+        if (handle) await removeEmptyOutput(handle);
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          cancelled = true;
+          break;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        outcomes.push({ name: fileName, ok: false, message });
+        void logError('batch_item_error', err, 'runBatch', { fileName: file.name });
+      }
+    }
+  } catch (err) {
+    outcomes.push({
+      name: 'intro/outro',
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    cancelBtn.style.display = 'none';
+    jobStatusLabel.textContent = summarizeBatch(outcomes, cancelled);
+    const pct = files.length ? (outcomes.length / files.length) * 100 : 0;
+    progressFill.style.width = `${pct.toFixed(1)}%`;
+    jobPctLabel.textContent = `${outcomes.length}/${files.length}`;
+    jobStageLabel.textContent = dir
+      ? `Saved to the "${dir.name}" folder.`
+      : 'Saved to your Downloads folder.';
+    const failed = outcomes.filter((o) => !o.ok);
+    if (failed.length) {
+      jobError.style.display = 'block';
+      jobError.textContent = failed.map((o) => `${o.name}: ${o.message}`).join('\n');
+    }
+    isBusy = false;
+    await releaseWakeLock();
+    renderQueue();
+    void logEvent({
+      event: 'batch_done',
+      timings: { totalWallMs: Math.round(performance.now() - jobStart), fileCount: files.length },
+      context: {
+        saved: outcomes.filter((o) => o.ok).length,
+        failed: failed.length,
+        cancelled,
+        toFolder: Boolean(dir),
+        mode: selectedMode,
+        container: selectedContainer,
+      },
+    });
+  }
+}
+
+function downloadBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 async function removeEmptyOutput(handle: FileSystemFileHandle): Promise<void> {
   try {
     const file = await handle.getFile();
@@ -1458,6 +2090,7 @@ setupSegmented<MixMode>(modeSegmented, (val) => {
 });
 setupSegmented<OutputContainer>(containerSegmented, (val) => {
   selectedContainer = val;
+  updateNamePreview();
 });
 setupSegmented<TargetResolution>(resSegmented, (val) => {
   selectedResolution = val;
@@ -1482,3 +2115,4 @@ updateEnvironmentBadges((gpu) => {
 updateModeDescription();
 renderQueue();
 void refreshPinnedBar();
+void offerRestore();

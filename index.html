@@ -150,10 +150,30 @@
         </div>
       </div>
 
-      <div id="pinnedBar" class="pinned-bar" style="display: none;">
+      <div id="restoreBanner" class="restore-banner" style="display: none;" role="status">
+        <span id="restoreText" class="restore-text"></span>
+        <span class="restore-actions">
+          <button id="restoreBtn" class="btn-secondary btn-compact" type="button">Restore</button>
+          <button id="restoreDismissBtn" class="btn-ghost btn-compact" type="button">Dismiss</button>
+        </span>
+        <input id="restoreInput" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.m4v" hidden />
+      </div>
+
+      <div id="pinnedBar" class="pinned-bar">
         <div class="pinned-info">
-          <span class="pinned-label">Defaults</span>
+          <label class="profile-picker">
+            <span class="pinned-label">Profile</span>
+            <select id="profileSelect" class="profile-select" aria-label="Intro/Outro profile"></select>
+          </label>
+          <button id="newProfileBtn" class="btn-ghost btn-compact" type="button" title="Create a new profile">New</button>
+          <button id="deleteProfileBtn" class="btn-ghost btn-compact danger-text" type="button" title="Delete this profile">Delete</button>
+          <span id="newProfileForm" class="profile-new" style="display: none;">
+            <input id="newProfileName" class="trim-input profile-name-input" type="text" maxlength="40" placeholder="e.g. YouTube Main" aria-label="New profile name" />
+            <button id="saveProfileBtn" class="btn-secondary btn-compact" type="button">Add</button>
+            <button id="cancelProfileBtn" class="btn-ghost btn-compact" type="button">Cancel</button>
+          </span>
           <div class="pinned-pills" id="pinnedPills"></div>
+          <span id="pinnedEmpty" class="pinned-empty">No saved intro/outro yet. Use the pin button on a clip.</span>
         </div>
         <button id="applyPinnedBtn" class="btn-secondary btn-compact" type="button">Apply Defaults</button>
       </div>
@@ -203,6 +223,31 @@
         </div>
       </div>
 
+      <div class="control-group">
+        <label class="check-row" for="matchLoudnessInput">
+          <input id="matchLoudnessInput" type="checkbox" />
+          <span>Match audio levels</span>
+        </label>
+        <span id="matchLoudnessHint" class="name-template-help">Evens out quiet and loud clips. Video stays lossless when it can; only the audio is re-encoded.</span>
+      </div>
+
+      <div class="control-group">
+        <span class="control-label">Fade between clips</span>
+        <div class="segmented" id="fadeSegmented" role="radiogroup" aria-label="Fade between clips">
+          <button type="button" class="seg-btn is-active" data-value="0" aria-checked="true">Off</button>
+          <button type="button" class="seg-btn" data-value="0.5" aria-checked="false">0.5 s</button>
+          <button type="button" class="seg-btn" data-value="1" aria-checked="false">1 s</button>
+        </div>
+        <span id="fadeHint" class="name-template-help"></span>
+      </div>
+
+      <div class="control-group">
+        <label class="control-label" for="nameTemplateInput">File name</label>
+        <input id="nameTemplateInput" class="trim-input name-template-input" type="text" spellcheck="false" />
+        <span class="name-template-help">Tokens: {main} {intro} {outro} {profile} {date} {time} {clips}. Saved per profile.</span>
+        <span class="name-template-preview">→ <span id="namePreview"></span></span>
+      </div>
+
       <div class="control-group" id="reencodeOptions" style="display: none;">
         <span class="control-label">Output Resolution</span>
         <div class="segmented" id="resSegmented" role="radiogroup" aria-label="Output Resolution">
@@ -249,6 +294,11 @@
         </svg>
         <span>Mix &amp; Save Video…</span>
       </button>
+
+      <button id="batchBtn" class="btn-secondary btn-batch" type="button" title="Put the saved intro and outro around each video you pick, one file per video">
+        <span>Batch: saved intro/outro on many videos…</span>
+      </button>
+      <input id="batchInput" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.m4v" hidden />
 
       <div class="progress-sheet" id="progressBox">
         <div class="progress-header">
@@ -298,7 +348,7 @@
       </article>
       <article class="info-card">
         <h2>100% Offline, Zero Upload Privacy</h2>
-        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active. To fix bugs, ClipJoin sends basic diagnostics (errors, timings, codec details and approximate location from your IP address), never your videos or file names.</p>
+        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active. To fix bugs, ClipJoin sends basic diagnostics (errors, timings, codec details and approximate location from your IP address), never your videos or file names. You can turn this off in Logs.</p>
       </article>
       <article class="info-card">
         <h2>Preview-Free Trimming &amp; Encoding</h2>
@@ -313,6 +363,10 @@
         <div>
           <h3>Diagnostics &amp; Timing Logs</h3>
           <p class="caption" id="logsMetaLine">Session active · Local buffer ready</p>
+          <label class="check-row diag-toggle" for="sendDiagnosticsInput">
+            <input id="sendDiagnosticsInput" type="checkbox" />
+            <span>Send diagnostics to help fix bugs (errors, timings, codecs; never videos or file names)</span>
+          </label>
         </div>
         <div class="logs-actions">
           <button id="copyLogsBtn" class="btn-secondary btn-compact" type="button">Copy JSON</button>
