@@ -5,6 +5,8 @@ import {
   getLogs,
   getNetworkInfo,
   getSessionId,
+  isServerDiagnosticsEnabled,
+  setServerDiagnosticsEnabled,
   subscribeLogs,
 } from '../telemetry';
 import {
@@ -17,6 +19,7 @@ import {
   logsList,
   logsMetaLine,
   logsModal,
+  sendDiagnosticsInput,
 } from './dom';
 
 function renderLogsUI(): void {
@@ -27,11 +30,13 @@ function renderLogsUI(): void {
   if (logsModal.style.display === 'none') return;
 
   const net = getNetworkInfo();
-  const netLabel = net
-    ? `IP: ${net.ip}${net.city || net.country ? ` (${[net.city, net.country].filter(Boolean).join(', ')})` : ''}`
-    : navigator.onLine
-      ? 'Syncing IP with /api/log…'
-      : 'Offline (local logs only)';
+  const netLabel = !isServerDiagnosticsEnabled()
+    ? 'Sending off (kept on this device only)'
+    : net
+      ? `IP: ${net.ip}${net.city || net.country ? ` (${[net.city, net.country].filter(Boolean).join(', ')})` : ''}`
+      : navigator.onLine
+        ? 'Syncing IP with /api/log…'
+        : 'Offline (local logs only)';
   logsMetaLine.textContent = `Session ${getSessionId()} · ${netLabel} · ${getLogs().length} events`;
 
   const entries = getLogs();
@@ -96,6 +101,12 @@ function renderLogsUI(): void {
 
 /** Wire up the Diagnostics (Logs) modal. */
 export function initLogsModal(): void {
+  sendDiagnosticsInput.checked = isServerDiagnosticsEnabled();
+  sendDiagnosticsInput.addEventListener('change', () => {
+    setServerDiagnosticsEnabled(sendDiagnosticsInput.checked);
+    renderLogsUI();
+  });
+
   logsBtn.addEventListener('click', () => {
     logsModal.style.display = 'flex';
     renderLogsUI();

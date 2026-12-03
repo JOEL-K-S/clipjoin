@@ -1517,3 +1517,9 @@ input.trim-input.name-template-input {
   display: inline-flex;
   gap: 0.4rem;
 }
+
+.diag-toggle {
+  margin-top: 0.4rem;
+  font-weight: 500;
+  font-size: 0.78rem;
+}

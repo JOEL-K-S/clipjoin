@@ -24,3 +24,43 @@ describe('redactForServer', () => {
     expect(redactForServer(stack)).toBe(stack);
   });
 });
+
+describe('diagnostics switch', () => {
+  it('sends by default, and stops sending when switched off (still logs locally)', async () => {
+    const { vi } = await import('vitest');
+    const { logEvent, getLogs, setServerDiagnosticsEnabled, isServerDiagnosticsEnabled } = await import(
+      '../src/telemetry'
+    );
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('navigator', { onLine: true, webdriver: false });
+    try {
+      expect(isServerDiagnosticsEnabled()).toBe(true);
+      await logEvent({ event: 'probe_on' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      setServerDiagnosticsEnabled(false);
+      await logEvent({ event: 'probe_off' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(getLogs()[0].event).toBe('probe_off');
+
+      setServerDiagnosticsEnabled(true);
+      await logEvent({ event: 'probe_back_on' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('defaults to off when the browser sends Global Privacy Control', async () => {
+    const { vi } = await import('vitest');
+    vi.resetModules();
+    vi.stubGlobal('navigator', { onLine: true, globalPrivacyControl: true });
+    try {
+      const t = await import('../src/telemetry');
+      expect(t.isServerDiagnosticsEnabled()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
