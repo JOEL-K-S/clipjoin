@@ -30,6 +30,7 @@ export interface ClipMetadata {
   channels: number | null;
   canDecodeVideo: boolean;
   canDecodeAudio: boolean;
+  normalizedTargetKey?: string;
 }
 
 export interface ProfileSummary {

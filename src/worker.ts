@@ -132,7 +132,9 @@ self.addEventListener(
           },
         });
         const buffer = await blob.arrayBuffer();
-        const base = msg.clip.name.replace(/\.[^.]+$/, '');
+        const base = msg.clip.name
+          .replace(/\.[^.]+$/, '')
+          .replace(/(_matched)+$/i, '');
         const fileName = `${base}_matched.${msg.container}`;
         self.postMessage(
           {

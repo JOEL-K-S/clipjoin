@@ -744,7 +744,11 @@ function renderProfileBar(): void {
     profilePills.appendChild(pill);
   });
 
+  const refClip = clips[compat.referenceIndex];
+  const refNormKey = refClip ? buildNormTargetKey(refClip) : '';
   const nonOnlySpsIndices = compat.mismatchedIndices.filter((idx) => {
+    const clip = clips[idx];
+    if (clip && clip.normalizedTargetKey === refNormKey) return false;
     const diffs = compat?.clipDiffs[idx] ?? [];
     return diffs.some((d) => d !== 'SPS/PPS');
   });
@@ -756,6 +760,16 @@ function renderProfileBar(): void {
   } else {
     normalizeAllBtn.style.display = 'none';
   }
+}
+
+function buildNormTargetKey(ref: ClipMetadata): string {
+  return [
+    ref.videoCodec ?? '?',
+    ref.width ?? 0,
+    ref.height ?? 0,
+    ref.fps ? Math.round(ref.fps) : 0,
+    ref.hasAudio ? `${ref.audioCodec ?? '?'}@${ref.sampleRate ?? 0}x${ref.channels ?? 0}` : 'silent',
+  ].join('|');
 }
 
 function runNormalizeInWorker(clip: ClipMetadata, reference: ClipMetadata): Promise<File> {
@@ -860,7 +874,9 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
           onTelemetry: handleMixerTelemetry,
           onProgress: updateProgressUI,
         });
-        const base = targetClip.name.replace(/\.[^.]+$/, '');
+        const base = targetClip.name
+          .replace(/\.[^.]+$/, '')
+          .replace(/(_matched)+$/i, '');
         normalizedFile = new File([blob], `${base}_matched.${selectedContainer}`, {
           type: blob.type,
         });
@@ -870,6 +886,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
       }
 
       const freshClip = await probeVideoFile(normalizedFile, targetClip.id);
+      freshClip.normalizedTargetKey = buildNormTargetKey(reference);
       clips[idx] = freshClip;
 
       void logEvent({
@@ -944,9 +961,13 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
 
 normalizeAllBtn.addEventListener('click', () => {
   if (!compat) return;
-  const targets = compat.mismatchedIndices.filter((idx) =>
-    (compat?.clipDiffs[idx] ?? []).some((d) => d !== 'SPS/PPS'),
-  );
+  const refClip = clips[compat.referenceIndex];
+  const refNormKey = refClip ? buildNormTargetKey(refClip) : '';
+  const targets = compat.mismatchedIndices.filter((idx) => {
+    const clip = clips[idx];
+    if (clip && clip.normalizedTargetKey === refNormKey) return false;
+    return (compat?.clipDiffs[idx] ?? []).some((d) => d !== 'SPS/PPS');
+  });
   void normalizeClipsByIndices(targets);
 });
 
@@ -1033,7 +1054,11 @@ function renderQueue(): void {
     const trimmed = isClipTrimmed(c);
     const trimmedDur = clipTrimmedDuration(c);
     const diffs = compat?.clipDiffs[i] ?? [];
-    const hasConvertibleDiff = diffs.some((d) => d !== 'SPS/PPS');
+    const refClip = refIdx >= 0 ? clips[refIdx] : undefined;
+    const isAlreadyNormalized = Boolean(
+      refClip && c.normalizedTargetKey && c.normalizedTargetKey === buildNormTargetKey(refClip),
+    );
+    const hasConvertibleDiff = !isAlreadyNormalized && diffs.some((d) => d !== 'SPS/PPS');
 
     let tags = '';
     if (clips.length >= 3 && i === 0 && i !== refIdx) {
@@ -1048,7 +1073,9 @@ function renderQueue(): void {
     if (trimmed) {
       tags += '<span class="tag tag-diff">Trimmed</span>';
     }
-    if (mismatched.has(i)) {
+    if (isAlreadyNormalized && mismatched.has(i)) {
+      tags += '<span class="tag tag-intro">Normalized</span>';
+    } else if (mismatched.has(i)) {
       for (const d of diffs) {
         tags += `<span class="tag tag-diff">${d}</span>`;
       }
@@ -1329,6 +1356,7 @@ function finishSuccessUI(usedMode: 'copy' | 'reencode', fileName: string, blob?:
 function runMixInWorker(
   saveHandle: FileSystemFileHandle | null,
   suggestedFileName: string,
+  onWorkerActive: () => void,
 ): Promise<{ usedMode: 'copy' | 'reencode'; fileName: string; bytesWritten: number; elapsedSec: number; streamedToDisk: boolean; blob?: Blob }> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
@@ -1337,8 +1365,12 @@ function runMixInWorker(
     worker.addEventListener('message', (event: MessageEvent<WorkerOutboundMessage>) => {
       const msg = event.data;
       if (msg.type === 'progress') {
+        if (msg.progress.percent > 0) onWorkerActive();
         updateProgressUI(msg.progress);
       } else if (msg.type === 'telemetry') {
+        if (msg.event === 'encode_config_selected' || msg.event === 'packet_copy_start') {
+          onWorkerActive();
+        }
         handleWorkerOutboundTelemetry(msg);
       } else if (msg.type === 'done') {
         const blob = msg.buffer ? new Blob([msg.buffer], { type: msg.mimeType ?? 'video/mp4' }) : undefined;
@@ -1450,13 +1482,19 @@ mixBtn.addEventListener('click', async () => {
     let elapsedSec: number;
     let streamedToDisk: boolean;
     let usedWorker = true;
+    let workerStartedWork = false;
     let blob: Blob | undefined;
 
     try {
-      const workerResult = await runMixInWorker(saveHandle, suggestedFileName);
+      const workerResult = await runMixInWorker(saveHandle, suggestedFileName, () => {
+        workerStartedWork = true;
+      });
       ({ usedMode, fileName, bytesWritten, elapsedSec, streamedToDisk, blob } = workerResult);
     } catch (workerErr) {
       if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
+        throw workerErr;
+      }
+      if (workerStartedWork) {
         throw workerErr;
       }
       void logEvent({

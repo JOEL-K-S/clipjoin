@@ -23,6 +23,7 @@ import {
   type AudioCodec,
   type Quality,
   type StreamTargetChunk,
+  type VideoCodec,
 } from 'mediabunny';
 import { selectBestVideoCodec } from './gpu';
 import { analyzeCompatibility } from './probe';
@@ -104,6 +105,48 @@ function resolveTargetFps(ref: ClipMetadata, targetFps: TargetFps): number | nul
     return Math.round(Math.min(120, Math.max(15, ref.fps)) * 100) / 100;
   }
   return 30;
+}
+
+async function resolveMatchingFullCodecString(
+  selectedCodec: VideoCodec,
+  refVideoCodec: VideoCodec | null,
+  refCodecString: string | null,
+  width: number,
+  height: number,
+  framerate: number,
+  preferHardware: boolean,
+): Promise<string | undefined> {
+  if (selectedCodec !== refVideoCodec || !refCodecString || typeof VideoEncoder === 'undefined') {
+    return undefined;
+  }
+
+  const candidates = [refCodecString];
+  if (selectedCodec === 'avc') {
+    const match = refCodecString.match(/^avc1\.([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+    if (match) {
+      const profileHex = match[1].toLowerCase();
+      const levelHex = match[3].toLowerCase();
+      const cleanVariant = `avc1.${profileHex}00${levelHex}`;
+      if (!candidates.includes(cleanVariant)) candidates.push(cleanVariant);
+    }
+  }
+
+  for (const codec of candidates) {
+    try {
+      const res = await VideoEncoder.isConfigSupported({
+        codec,
+        width: makeEven(width),
+        height: makeEven(height),
+        bitrate: 4_000_000,
+        framerate,
+        hardwareAcceleration: preferHardware ? 'prefer-hardware' : 'no-preference',
+      });
+      if (res.supported) return codec;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return undefined;
 }
 
 function effectiveClipDuration(clip: ClipMetadata): number {
@@ -328,7 +371,9 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     emitProgress('finalizing', 99, 'Writing final index & closing file…', totalDuration);
     await output.finalize();
 
-    if (writableStream) {
+    // StreamTarget closes writableStream's writer internally during output.finalize().
+    // Only close manually if the stream was never locked by StreamTarget.
+    if (writableStream && !writableStream.locked) {
       await writableStream.close();
     }
 
@@ -363,7 +408,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     } catch {
       // Ignore cleanup errors during cancel
     }
-    if (writableStream) {
+    if (writableStream && !writableStream.locked) {
       try {
         await writableStream.abort();
       } catch {
@@ -684,6 +729,15 @@ async function runWebCodecsReencode(
     width,
     height,
   );
+  const fullCodecString = await resolveMatchingFullCodecString(
+    videoCodec,
+    ref.videoCodec,
+    ref.videoCodecString,
+    width,
+    height,
+    cfrFps ?? 30,
+    preferHardware,
+  );
   const anyAudio = clips.some((c) => c.hasAudio) || ref.hasAudio;
   const targetSampleRate = ref.sampleRate || 48000;
   const targetChannels = ref.channels || 2;
@@ -699,6 +753,7 @@ async function runWebCodecsReencode(
     timings: { totalDurationSec: Number(totalDuration.toFixed(2)), clipCount: clips.length },
     context: {
       videoCodec,
+      fullCodecString: fullCodecString ?? null,
       audioCodec,
       preferHardware,
       decoderAccel,
@@ -718,6 +773,7 @@ async function runWebCodecsReencode(
     keyFrameInterval: 2,
     sizeChangeBehavior: 'contain',
     hardwareAcceleration: preferHardware ? 'prefer-hardware' : 'no-preference',
+    ...(fullCodecString ? { fullCodecString } : {}),
   });
   output.addVideoTrack(videoSource, cfrFps ? { frameRate: cfrFps } : undefined);
 
