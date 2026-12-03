@@ -1,3 +1,4 @@
+import type { SavedSession } from './session';
 import type { ClipMetadata } from './types';
 
 export type PinnedSlot = 'intro' | 'outro';
@@ -157,4 +158,60 @@ export async function clearPinnedSlot(slot: PinnedSlot, profile: string = DEFAUL
 export async function clearProfile(profile: string): Promise<void> {
   await clearPinnedSlot('intro', profile);
   await clearPinnedSlot('outro', profile);
+}
+
+// ---------- Last queue (restored on the next visit) ----------
+
+const SESSION_KEY = '__queue_session__';
+
+interface StoredSessionRecord {
+  slot: typeof SESSION_KEY;
+  session: SavedSession;
+}
+
+export async function saveQueueSession(session: SavedSession | null): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    if (session && session.entries.length) {
+      store.put({ slot: SESSION_KEY, session } satisfies StoredSessionRecord);
+    } else {
+      store.delete(SESSION_KEY);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Failed to save the queue'));
+  });
+  db.close();
+}
+
+export async function loadQueueSession(): Promise<SavedSession | null> {
+  try {
+    const db = await openDb();
+    const rec = (await getRecord(db, SESSION_KEY)) as unknown as StoredSessionRecord | undefined;
+    db.close();
+    return rec?.session?.entries?.length ? rec.session : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Read access to a stored handle; asks the user when the browser requires it. */
+export async function fileFromHandle(handle: FileSystemFileHandle): Promise<File | null> {
+  const h = handle as FileSystemFileHandle & {
+    queryPermission?: (desc: { mode: 'read' }) => Promise<PermissionState>;
+    requestPermission?: (desc: { mode: 'read' }) => Promise<PermissionState>;
+  };
+  try {
+    if (typeof h.queryPermission === 'function') {
+      let state = await h.queryPermission({ mode: 'read' });
+      if (state !== 'granted' && typeof h.requestPermission === 'function') {
+        state = await h.requestPermission({ mode: 'read' });
+      }
+      if (state !== 'granted') return null;
+    }
+    return await handle.getFile();
+  } catch {
+    return null; // moved, deleted or permission refused
+  }
 }
