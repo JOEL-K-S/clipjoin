@@ -52,9 +52,11 @@ export async function runWebCodecsReencode(
   const { width, height } = resolveTargetResolution(ref, targetResolution);
   const cfrFps = resolveTargetFps(ref, targetFpsMode);
   const quality = resolveQuality(qualityPreset);
-  const preferredVideo =
-    container === 'mkv' ? (['avc', 'hevc', 'vp9', 'av1'] as const) : (['avc', 'hevc', 'av1'] as const);
-  const preferredAudio: AudioCodec[] = container === 'mkv' ? ['aac', 'opus'] : ['aac'];
+  // Both MP4 and MKV can carry all of these. Order = preference; later entries are
+  // fallbacks for browsers that can't encode the earlier ones (e.g. Chrome on Linux
+  // has no AAC encoder).
+  const preferredVideo = ['avc', 'hevc', 'vp9', 'av1'] as const;
+  const preferredAudio: AudioCodec[] = ['aac', 'opus'];
 
   const { codec: videoCodec, preferHardware } = await selectBestVideoCodec(
     [...preferredVideo],
@@ -74,11 +76,16 @@ export async function runWebCodecsReencode(
   const targetSampleRate = ref.sampleRate || 48000;
   const targetChannels = ref.channels || 2;
   const audioCodec = anyAudio
-    ? ((await getFirstEncodableAudioCodec(preferredAudio, {
+    ? await getFirstEncodableAudioCodec(preferredAudio, {
         numberOfChannels: targetChannels,
         sampleRate: targetSampleRate,
-      })) ?? 'aac')
+      })
     : null;
+  if (anyAudio && !audioCodec) {
+    throw new Error(
+      `This browser can't encode audio (${preferredAudio.join('/').toUpperCase()}, ${targetSampleRate} Hz, ${targetChannels} ch). Try Lossless mode or another browser.`,
+    );
+  }
 
   onTelemetry?.({
     event: 'encode_config_selected',

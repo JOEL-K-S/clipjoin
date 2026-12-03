@@ -1,4 +1,5 @@
 import './styles.css';
+import { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
@@ -1078,6 +1079,19 @@ function runMixInWorker(
 mixBtn.addEventListener('click', async () => {
   if (clips.length < 2 || isBusy) return;
 
+  // Refuse jobs that can't succeed before the save dialog creates an output file.
+  const preflightError = preflightMix(clips, selectedMode, compat ?? analyzeCompatibility(clips));
+  if (preflightError) {
+    progressBox.classList.add('active');
+    jobStatusLabel.textContent = 'Cannot Export';
+    jobStageLabel.textContent = '';
+    jobError.style.display = 'block';
+    jobError.textContent = preflightError;
+    cancelBtn.style.display = 'none';
+    downloadFallbackBtn.style.display = 'none';
+    return;
+  }
+
   const ref = clips[compat?.referenceIndex ?? 0];
   const baseName = ref.name.replace(/\.[^.]+$/, '');
   const suggestedFileName = `${baseName}_mixed.${selectedContainer}`;
@@ -1262,10 +1276,31 @@ mixBtn.addEventListener('click', async () => {
     activeWorker = null;
     activeAbort = null;
     isBusy = false;
+    if (saveHandle && !/^Completed/.test(jobStatusLabel.textContent ?? '')) {
+      await removeEmptyOutput(saveHandle);
+    }
     await releaseWakeLock();
     renderQueue();
   }
 });
+
+/**
+ * The save dialog creates the output file up front. If the job then fails or is
+ * cancelled before anything is written, delete that empty file so users aren't left
+ * with a 0-byte "video". Files with content (e.g. an overwritten original that the
+ * aborted write left intact) are never touched.
+ */
+async function removeEmptyOutput(handle: FileSystemFileHandle): Promise<void> {
+  try {
+    const file = await handle.getFile();
+    const removable = handle as FileSystemFileHandle & { remove?: () => Promise<void> };
+    if (file.size === 0 && typeof removable.remove === 'function') {
+      await removable.remove();
+    }
+  } catch {
+    // Best effort only
+  }
+}
 
 cancelBtn.addEventListener('click', () => {
   cancelBtn.disabled = true;
