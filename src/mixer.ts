@@ -92,22 +92,40 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   );
   let bytesWritten = 0;
 
-  const compat = analyzeCompatibility(clips);
-  const preflightError = preflightMix(clips, mode, compat, { matchLoudness, fadeSec });
-  if (preflightError) throw new Error(preflightError);
-  let useMode: UsedMode = chooseMixPlan(mode, compat, { matchLoudness, fadeSec });
-  const refClip = clips[compat.referenceIndex] ?? clips[0];
-
-  const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
-  emitProgress('preparing', 0, 'Initializing output container…', 0);
-
+  let useMode: UsedMode;
   let gains: number[] | undefined;
-  if (matchLoudness && useMode !== 'copy') {
-    emitProgress('preparing', 0, 'Measuring audio levels…', 0);
-    gains = await computeLoudnessGains(clips, compat.referenceIndex, signal, onTelemetry);
+  let audioPlan: AudioReencodePlan | undefined;
+  const compat = analyzeCompatibility(clips);
+  const refClip = clips[compat.referenceIndex] ?? clips[0];
+  const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
+  try {
+    const preflightError = preflightMix(clips, mode, compat, { matchLoudness, fadeSec });
+    if (preflightError) throw new Error(preflightError);
+    useMode = chooseMixPlan(mode, compat, { matchLoudness, fadeSec });
+
+    emitProgress('preparing', 0, 'Initializing output container…', 0);
+
+    if (matchLoudness && useMode !== 'copy') {
+      emitProgress('preparing', 0, 'Measuring audio levels…', 0);
+      // Measure each clip as it will be mixed: the export uses the reference's channel
+      // count (re-encode) or the first audio clip's (audio-only plan).
+      const audioRef = refClip.hasAudio ? refClip : clips.find((c) => c.hasAudio);
+      const outChannels = (useMode === 'audio' ? audioRef?.channels : refClip.channels) || 2;
+      gains = await computeLoudnessGains(clips, compat.referenceIndex, signal, onTelemetry, outChannels);
+    }
+    audioPlan = useMode === 'audio' ? await buildAudioPlan(clips, refClip, gains) : undefined;
+    if (useMode === 'audio' && !audioPlan) useMode = 'copy'; // nothing to re-encode
+  } catch (err) {
+    // Nothing has been written yet: release the file so it isn't left open and locked.
+    if (writableStream && !writableStream.locked) {
+      try {
+        await writableStream.abort();
+      } catch {
+        // already closed
+      }
+    }
+    throw err;
   }
-  const audioPlan = useMode === 'audio' ? await buildAudioPlan(clips, refClip, gains) : undefined;
-  if (useMode === 'audio' && !audioPlan) useMode = 'copy'; // nothing to re-encode
 
   const target = writableStream
     ? new StreamTarget(writableStream as unknown as WritableStream<StreamTargetChunk>, {
@@ -229,12 +247,13 @@ async function computeLoudnessGains(
   refIndex: number,
   signal: AbortSignal | undefined,
   onTelemetry: TelemetryCallback | undefined,
+  outputChannels: number,
 ): Promise<number[]> {
   const loudness: Array<number | null> = [];
   for (const clip of clips) {
     throwIfAborted(signal);
     try {
-      loudness.push(await measureClipLoudness(clip, signal));
+      loudness.push(await measureClipLoudness(clip, signal, outputChannels));
     } catch (err) {
       if (isAbortError(err)) throw err;
       loudness.push(null); // can't measure: leave this clip as it is

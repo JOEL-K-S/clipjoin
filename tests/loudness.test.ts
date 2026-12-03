@@ -66,3 +66,19 @@ describe('gainToTarget', () => {
     expect(gainToTarget(-20, null)).toBe(1);
   });
 });
+
+describe('channel handling', () => {
+  it('weighs surround channels 1.41 and ignores LFE in 5.1', async () => {
+    const { channelWeights } = await import('../src/engine/loudness');
+    expect(channelWeights(6)).toEqual([1, 1, 1, 0, 1.41, 1.41]);
+    expect(channelWeights(2)).toEqual([1, 1]);
+  });
+
+  it('measures a mono clip as it will sound when copied to both stereo channels (+3 dB)', async () => {
+    const { mapChannels } = await import('../src/engine/loudness');
+    const mono = sine(0.5, 3);
+    const asStereo = measure(mapChannels(mono, 1, 2), 48000, 2)!;
+    expect(asStereo - measure(mono)!).toBeCloseTo(3.01, 1);
+    expect(Array.from(mapChannels(new Float32Array([1, 0, 0.5, 0.5]), 2, 1))).toEqual([0.5, 0.5]);
+  });
+});

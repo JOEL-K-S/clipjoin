@@ -177,6 +177,7 @@ export async function runPacketCopy(
         };
         if (!aTrack || !clip.hasAudio) {
           for (const s of createSilentSamples(span, aClipStart, plan.sampleRate, plan.channels)) {
+            if (signal?.aborted) s.close();
             throwIfAborted(signal);
             await addOwned(s);
           }

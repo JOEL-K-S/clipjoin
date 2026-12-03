@@ -65,29 +65,28 @@ export function resampleAudioSample(
   });
 }
 
-export function createSilentSamples(
+/**
+ * Silence in 0.5 s chunks, created one at a time so a 2-hour clip without audio never
+ * holds more than one chunk in memory. The caller owns (and must close) each sample.
+ */
+export function* createSilentSamples(
   durationSec: number,
   startTimestamp: number,
   sampleRate: number,
   channels: number,
-): AudioSample[] {
+): Generator<AudioSample, void, void> {
   const chunkSec = 0.5;
-  const samples: AudioSample[] = [];
   let offset = 0;
   while (offset < durationSec - 0.001) {
     const curDur = Math.min(chunkSec, durationSec - offset);
     const frameCount = Math.max(1, Math.round(curDur * sampleRate));
-    const data = new Float32Array(frameCount * channels);
-    samples.push(
-      new AudioSample({
-        data,
-        format: 'f32',
-        numberOfChannels: channels,
-        sampleRate,
-        timestamp: startTimestamp + offset,
-      }),
-    );
+    yield new AudioSample({
+      data: new Float32Array(frameCount * channels),
+      format: 'f32',
+      numberOfChannels: channels,
+      sampleRate,
+      timestamp: startTimestamp + offset,
+    });
     offset += curDur;
   }
-  return samples;
 }
