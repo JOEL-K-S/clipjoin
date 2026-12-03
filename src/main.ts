@@ -10,7 +10,7 @@ import {
 } from './session';
 import { grabFrame, thumbnailFileName, type ThumbnailFormat } from './thumbnail';
 import { buildBatchJobs, summarizeBatch, uniqueFileName, type BatchOutcome } from './batch';
-import { chooseMixPlan, describeExportPlan, preflightMix } from './engine/preflight';
+import { chooseMixPlan, describeExportPlan, preflightMix, type PlanOptions } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import { applyNamingTemplate, loadProfiles, saveProfiles, type ProfileState } from './profiles';
@@ -93,6 +93,8 @@ import {
   copyChaptersBtn,
   batchBtn,
   batchInput,
+  fadeHint,
+  fadeSegmented,
   restoreBanner,
   restoreBtn,
   restoreDismissBtn,
@@ -472,7 +474,8 @@ function handleWorkerOutboundTelemetry(msg: Extract<WorkerOutboundMessage, { typ
 function estimateOutputBytes(): { bytes: number; label: string } {
   const willReencode =
     selectedMode === 'reencode' ||
-    (selectedMode === 'auto' && Boolean(compat && chooseMixPlan('auto', compat) === 'reencode'));
+    (selectedMode === 'auto' &&
+      Boolean(compat && chooseMixPlan('auto', compat, planOptions()) === 'reencode'));
 
   if (!willReencode) {
     const bytes = clips.reduce((acc, c) => {
@@ -524,11 +527,7 @@ function updatePlanBadge(): void {
     planBadge.style.display = 'none';
     return;
   }
-  const plan = describeExportPlan(
-    selectedMode,
-    analyzeCompatibility(expandClipRanges(clips)),
-    matchLoudnessActive(),
-  );
+  const plan = describeExportPlan(selectedMode, analyzeCompatibility(expandClipRanges(clips)), planOptions());
   planBadge.style.display = 'flex';
   planBadge.classList.toggle('is-reencode', plan.kind === 'reencode');
   planBadge.classList.toggle('is-audio', plan.kind === 'audio');
@@ -545,7 +544,7 @@ const snapCache = new Map<string, number[] | 'pending'>();
 function losslessStartsFor(clip: ClipMetadata): number[] | null {
   if (!compat || clips.length < 2) return null;
   // Audio-only re-encode still copies video packets, so the keyframe snap applies.
-  if (describeExportPlan(selectedMode, compat, matchLoudnessActive()).kind === 'reencode') return null;
+  if (describeExportPlan(selectedMode, compat, planOptions()).kind === 'reencode') return null;
   if (!isClipTrimmed(clip)) return null;
   const key = `${clip.id}|${JSON.stringify(getRanges(clip))}`;
   const cached = snapCache.get(key);
@@ -1203,7 +1202,54 @@ function matchLoudnessActive(): boolean {
   return matchLoudnessInput.checked && selectedMode !== 'copy';
 }
 
+const FADE_KEY = 'cj-fade-sec';
+let selectedFade = 0;
+try {
+  const v = Number(localStorage.getItem(FADE_KEY));
+  if ([0, 0.5, 1].includes(v)) selectedFade = v;
+} catch {
+  // keep default
+}
+
+/** Fades need every frame re-encoded, so they are off in Lossless mode. */
+function fadeActive(): number {
+  return selectedMode === 'copy' ? 0 : selectedFade;
+}
+
+function planOptions(): PlanOptions {
+  return { matchLoudness: matchLoudnessActive(), fadeSec: fadeActive() };
+}
+
+function updateFadeControl(): void {
+  const lossless = selectedMode === 'copy';
+  fadeSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
+    b.disabled = lossless || isBusy;
+    const on = Number(b.dataset.value) === selectedFade;
+    b.classList.toggle('is-active', on);
+    b.setAttribute('aria-checked', String(on));
+  });
+  fadeHint.textContent = lossless
+    ? 'Not available in Lossless mode, because fades re-encode every frame.'
+    : 'Dip to black and silence at every join. Turns on a full re-encode.';
+}
+
+fadeSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    if (b.disabled) return;
+    selectedFade = Number(b.dataset.value);
+    try {
+      localStorage.setItem(FADE_KEY, String(selectedFade));
+    } catch {
+      // not remembered
+    }
+    snapCache.clear();
+    updateModeDescription();
+    renderQueue();
+  });
+});
+
 function updateMatchLoudnessControl(): void {
+  updateFadeControl();
   const lossless = selectedMode === 'copy';
   matchLoudnessInput.disabled = lossless || isBusy;
   matchLoudnessInput.closest('.check-row')?.classList.toggle('is-disabled', lossless);
@@ -1227,7 +1273,8 @@ function updateModeDescription(): void {
   updateMatchLoudnessControl();
   const showReencodeControls =
     selectedMode === 'reencode' ||
-    (selectedMode === 'auto' && Boolean(compat && chooseMixPlan('auto', compat) === 'reencode'));
+    (selectedMode === 'auto' &&
+      Boolean(compat && chooseMixPlan('auto', compat, planOptions()) === 'reencode'));
 
   if (selectedMode === 'auto') {
     modeDesc.textContent =
@@ -1423,6 +1470,7 @@ function runMixInWorker(
       quality: selectedQuality,
       suggestedFileName,
       matchLoudness: matchLoudnessActive(),
+      fadeSec: fadeActive(),
       saveHandle,
     };
 
@@ -1439,12 +1487,7 @@ mixBtn.addEventListener('click', async () => {
 
   // Refuse jobs that can't succeed before the save dialog creates an output file.
   const jobClips = expandClipRanges(clips);
-  const preflightError = preflightMix(
-    jobClips,
-    selectedMode,
-    analyzeCompatibility(jobClips),
-    matchLoudnessActive(),
-  );
+  const preflightError = preflightMix(jobClips, selectedMode, analyzeCompatibility(jobClips), planOptions());
   if (preflightError) {
     progressBox.classList.add('active');
     jobStatusLabel.textContent = 'Cannot Export';
@@ -1556,6 +1599,7 @@ mixBtn.addEventListener('click', async () => {
         quality: selectedQuality,
         suggestedFileName,
         matchLoudness: matchLoudnessActive(),
+        fadeSec: fadeActive(),
         writableStream,
         signal: activeAbort.signal,
         onTelemetry: handleMixerTelemetry,
@@ -1924,7 +1968,7 @@ async function runBatch(files: File[]): Promise<void> {
           taken,
         );
         const jobCompat = analyzeCompatibility(job.clips);
-        const problem = preflightMix(job.clips, selectedMode, jobCompat, matchLoudnessActive());
+        const problem = preflightMix(job.clips, selectedMode, jobCompat, planOptions());
         if (problem) throw new Error(problem);
 
         if (dir) {

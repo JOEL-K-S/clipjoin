@@ -46,6 +46,8 @@ export interface MixOptions {
   suggestedFileName: string;
   /** Even out loudness between clips (needs audio re-encoding). */
   matchLoudness?: boolean;
+  /** Fade to black and silence at every join, in seconds (0 = off). Forces a re-encode. */
+  fadeSec?: number;
   writableStream?: FileSystemWritableFileStream | null;
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
@@ -72,6 +74,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     quality,
     suggestedFileName,
     matchLoudness = false,
+    fadeSec = 0,
     writableStream,
     signal,
     onProgress,
@@ -90,9 +93,9 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   let bytesWritten = 0;
 
   const compat = analyzeCompatibility(clips);
-  const preflightError = preflightMix(clips, mode, compat, matchLoudness);
+  const preflightError = preflightMix(clips, mode, compat, { matchLoudness, fadeSec });
   if (preflightError) throw new Error(preflightError);
-  let useMode: UsedMode = chooseMixPlan(mode, compat, matchLoudness);
+  let useMode: UsedMode = chooseMixPlan(mode, compat, { matchLoudness, fadeSec });
   const refClip = clips[compat.referenceIndex] ?? clips[0];
 
   const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
@@ -162,6 +165,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         'no-preference',
         onTelemetry,
         gains,
+        mode === 'copy' ? 0 : fadeSec,
       );
     }
 

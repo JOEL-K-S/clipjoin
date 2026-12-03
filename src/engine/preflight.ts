@@ -1,18 +1,26 @@
 import type { ClipMetadata, CompatibilityReport, MixMode, UsedMode } from '../types';
 import { assertClipDecodable } from './common';
 
+/** Export options that change which plan is possible. */
+export interface PlanOptions {
+  /** Even out loudness (needs audio re-encoding). */
+  matchLoudness?: boolean;
+  /** Fade length in seconds at every join; 0 or undefined = off (needs a full re-encode). */
+  fadeSec?: number;
+}
+
 /**
  * Picks how the export runs:
  * - 'copy': every packet copied as-is (needs every clip to match).
  * - 'audio': video copied as-is, audio decoded and re-encoded. Used when only the audio
  *   differs, or when loudness matching is on and the video matches.
  * - 'reencode': everything re-encoded.
- * Lossless mode always means 'copy'; loudness matching is ignored there.
+ * Lossless mode always means 'copy'; loudness matching and fades are ignored there.
  */
-export function chooseMixPlan(mode: MixMode, compat: CompatibilityReport, matchLoudness = false): UsedMode {
+export function chooseMixPlan(mode: MixMode, compat: CompatibilityReport, opts: PlanOptions = {}): UsedMode {
   if (mode === 'copy') return 'copy';
-  if (mode === 'reencode') return 'reencode';
-  if (compat.canPacketCopy) return matchLoudness ? 'audio' : 'copy';
+  if (mode === 'reencode' || (opts.fadeSec ?? 0) > 0) return 'reencode';
+  if (compat.canPacketCopy) return opts.matchLoudness ? 'audio' : 'copy';
   return compat.canCopyVideo ? 'audio' : 'reencode';
 }
 
@@ -24,7 +32,7 @@ export function preflightMix(
   clips: ClipMetadata[],
   mode: MixMode,
   compat: CompatibilityReport,
-  matchLoudness = false,
+  opts: PlanOptions = {},
 ): string | null {
   if (clips.length < 2) return 'Please add at least 2 videos to mix.';
 
@@ -35,7 +43,7 @@ export function preflightMix(
     return `Lossless mode needs every clip to match ${compat.referenceName}. ${reasons}. Switch to Auto or Re-encode, or remove the mismatched clips.`;
   }
 
-  const plan = chooseMixPlan(mode, compat, matchLoudness);
+  const plan = chooseMixPlan(mode, compat, opts);
   if (plan === 'audio') {
     const bad = clips.find((c) => c.hasAudio && !c.canDecodeAudio);
     if (bad) {
@@ -64,18 +72,29 @@ export interface ExportPlan {
 export function describeExportPlan(
   mode: MixMode,
   compat: CompatibilityReport,
-  matchLoudness = false,
+  opts: PlanOptions = {},
 ): ExportPlan {
+  const extras = [
+    opts.matchLoudness ? 'Audio levels will be matched.' : '',
+    (opts.fadeSec ?? 0) > 0 && mode !== 'copy' ? `${opts.fadeSec} s fades at every join.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
   if (mode === 'reencode') {
     return {
       kind: 'reencode',
       label: 'Full re-encode',
-      detail: matchLoudness
-        ? 'Re-encode mode is selected. Audio levels will be matched.'
-        : 'Re-encode mode is selected.',
+      detail: `Re-encode mode is selected.${extras ? ` ${extras}` : ''}`,
     };
   }
-  if (mode !== 'copy' && chooseMixPlan(mode, compat, matchLoudness) === 'audio') {
+  if (mode === 'auto' && (opts.fadeSec ?? 0) > 0) {
+    return {
+      kind: 'reencode',
+      label: 'Full re-encode',
+      detail: `Fades need every frame re-encoded. ${extras}`,
+    };
+  }
+  if (mode !== 'copy' && chooseMixPlan(mode, compat, opts) === 'audio') {
     return {
       kind: 'audio',
       label: 'Lossless video, audio re-encoded',

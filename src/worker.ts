@@ -21,6 +21,7 @@ export interface WorkerStartMessage {
   quality: QualityPreset;
   suggestedFileName: string;
   matchLoudness?: boolean;
+  fadeSec?: number;
   saveHandle?: FileSystemFileHandle | null;
 }
 
@@ -181,6 +182,7 @@ self.addEventListener(
         quality: msg.quality,
         suggestedFileName: msg.suggestedFileName,
         matchLoudness: msg.matchLoudness,
+        fadeSec: msg.fadeSec,
         writableStream,
         signal: activeController.signal,
         onTelemetry: forwardTelemetry,
