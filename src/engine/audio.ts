@@ -1,0 +1,87 @@
+import { AudioSample } from 'mediabunny';
+
+/**
+ * Pure-TypeScript worker-safe PCM audio resampler and channel mixer (f32 interleaved).
+ */
+export function resampleAudioSample(
+  sample: AudioSample,
+  targetSampleRate: number,
+  targetChannels: number,
+  timestamp: number,
+): AudioSample {
+  const srcRate = sample.sampleRate;
+  const srcChannels = sample.numberOfChannels;
+  const srcFrames = sample.numberOfFrames;
+  const srcBytes = sample.allocationSize({ planeIndex: 0, format: 'f32' });
+  const srcBuffer = new Float32Array(srcBytes / 4);
+  sample.copyTo(srcBuffer, { planeIndex: 0, format: 'f32' });
+
+  const dstFrames = Math.max(1, Math.round((srcFrames / srcRate) * targetSampleRate));
+  const dstBuffer = new Float32Array(dstFrames * targetChannels);
+  const ratio = srcFrames / dstFrames;
+
+  for (let i = 0; i < dstFrames; i++) {
+    const srcPos = i * ratio;
+    const idx0 = Math.min(srcFrames - 1, Math.floor(srcPos));
+    const idx1 = Math.min(srcFrames - 1, idx0 + 1);
+    const frac = srcPos - idx0;
+
+    for (let ch = 0; ch < targetChannels; ch++) {
+      let s0: number;
+      let s1: number;
+      if (srcChannels === 1) {
+        s0 = srcBuffer[idx0];
+        s1 = srcBuffer[idx1];
+      } else if (targetChannels === 1) {
+        let sum0 = 0;
+        let sum1 = 0;
+        for (let sc = 0; sc < srcChannels; sc++) {
+          sum0 += srcBuffer[idx0 * srcChannels + sc];
+          sum1 += srcBuffer[idx1 * srcChannels + sc];
+        }
+        s0 = sum0 / srcChannels;
+        s1 = sum1 / srcChannels;
+      } else {
+        const sc = Math.min(ch, srcChannels - 1);
+        s0 = srcBuffer[idx0 * srcChannels + sc];
+        s1 = srcBuffer[idx1 * srcChannels + sc];
+      }
+      dstBuffer[i * targetChannels + ch] = s0 + (s1 - s0) * frac;
+    }
+  }
+
+  return new AudioSample({
+    data: dstBuffer,
+    format: 'f32',
+    numberOfChannels: targetChannels,
+    sampleRate: targetSampleRate,
+    timestamp,
+  });
+}
+
+export function createSilentSamples(
+  durationSec: number,
+  startTimestamp: number,
+  sampleRate: number,
+  channels: number,
+): AudioSample[] {
+  const chunkSec = 0.5;
+  const samples: AudioSample[] = [];
+  let offset = 0;
+  while (offset < durationSec - 0.001) {
+    const curDur = Math.min(chunkSec, durationSec - offset);
+    const frameCount = Math.max(1, Math.round(curDur * sampleRate));
+    const data = new Float32Array(frameCount * channels);
+    samples.push(
+      new AudioSample({
+        data,
+        format: 'f32',
+        numberOfChannels: channels,
+        sampleRate,
+        timestamp: startTimestamp + offset,
+      }),
+    );
+    offset += curDur;
+  }
+  return samples;
+}

@@ -1,20 +1,12 @@
 import './styles.css';
-import { detectGpuCapabilities } from './gpu';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
 import {
-  clearLogs,
-  exportLogsJson,
-  getErrorCount,
-  getLogs,
-  getNetworkInfo,
-  getSessionId,
   initGlobalErrorHandlers,
   logError,
   logEvent,
   serializeError,
-  subscribeLogs,
   registerSensitiveName,
 } from './telemetry';
 import type {
@@ -29,6 +21,54 @@ import type {
   TargetResolution,
 } from './types';
 import type { WorkerNormalizeMessage, WorkerOutboundMessage, WorkerStartMessage } from './worker';
+import {
+  $,
+  addIntroBtn,
+  addOutroBtn,
+  addVideosBtn,
+  applyPinnedBtn,
+  cancelBtn,
+  clearBtn,
+  compatBanner,
+  containerSegmented,
+  downloadFallbackBtn,
+  dropOverlay,
+  estimateRow,
+  estimateVal,
+  fileInput,
+  fpsOptions,
+  fpsSegmented,
+  jobBytesLabel,
+  jobError,
+  jobEtaLabel,
+  jobPctLabel,
+  jobSpeedLabel,
+  jobStageLabel,
+  jobStatusLabel,
+  jobTimeLabel,
+  mixBtn,
+  modeDesc,
+  modeSegmented,
+  normalizeAllBtn,
+  pinnedBar,
+  pinnedPills,
+  profileBar,
+  profilePills,
+  progressBox,
+  progressFill,
+  qualityOptions,
+  qualitySegmented,
+  queueList,
+  reencodeOptions,
+  resSegmented,
+} from './ui/dom';
+import { updateEnvironmentBadges } from './ui/environment';
+import { clipTrimmedDuration, escapeHtml, fmtDuration, fmtSize, fmtTimestampInput, isClipTrimmed, parseTimestampInput } from './ui/format';
+import { ICONS } from './ui/icons';
+import { initInstallPrompt } from './ui/installPrompt';
+import { initLogsModal } from './ui/logsModal';
+import { initTheme } from './ui/theme';
+import { acquireWakeLock, initWakeLock, releaseWakeLock } from './ui/wakeLock';
 
 /** Probe a file and remember its name so telemetry never sends it off-device. */
 function probeVideoFile(
@@ -38,24 +78,6 @@ function probeVideoFile(
 ): ReturnType<typeof probeVideoHeaders> {
   registerSensitiveName(file.name);
   return probeVideoHeaders(file, id, fileHandle);
-}
-
-const HTML_ESCAPES: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-/** Escape user-controlled text (e.g. file names) before it goes into innerHTML. */
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
-}
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt(): Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
 interface PendingInputFile {
@@ -70,10 +92,8 @@ let pendingInsertMode: 'intro' | 'append' | 'outro' = 'append';
 let dragStartIndex: number | null = null;
 let activeAbort: AbortController | null = null;
 let activeWorker: Worker | null = null;
-let wakeLockSentinel: WakeLockSentinel | null = null;
 let isBusy = false;
 let fallbackDownloadUrl: string | null = null;
-let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 
 let selectedMode: MixMode = 'auto';
 let selectedContainer: OutputContainer = 'mp4';
@@ -84,388 +104,6 @@ let fileDragDepth = 0;
 
 const openTrimIds = new Set<string>();
 let pinnedSummary: { intro: string | null; outro: string | null } = { intro: null, outro: null };
-
-const $ = <T extends HTMLElement>(id: string): T => {
-  const el = document.getElementById(id);
-  if (!el) throw new Error(`Missing element #${id}`);
-  return el as T;
-};
-
-const fileInput = $<HTMLInputElement>('fileInput');
-const queueList = $<HTMLDivElement>('queueList');
-const pinnedBar = $<HTMLDivElement>('pinnedBar');
-const pinnedPills = $<HTMLDivElement>('pinnedPills');
-const applyPinnedBtn = $<HTMLButtonElement>('applyPinnedBtn');
-const profileBar = $<HTMLDivElement>('profileBar');
-const profilePills = $<HTMLDivElement>('profilePills');
-const normalizeAllBtn = $<HTMLButtonElement>('normalizeAllBtn');
-const addIntroBtn = $<HTMLButtonElement>('addIntroBtn');
-const addVideosBtn = $<HTMLButtonElement>('addVideosBtn');
-const addOutroBtn = $<HTMLButtonElement>('addOutroBtn');
-const clearBtn = $<HTMLButtonElement>('clearBtn');
-const mixBtn = $<HTMLButtonElement>('mixBtn');
-const modeSegmented = $<HTMLDivElement>('modeSegmented');
-const containerSegmented = $<HTMLDivElement>('containerSegmented');
-const resSegmented = $<HTMLDivElement>('resSegmented');
-const fpsSegmented = $<HTMLDivElement>('fpsSegmented');
-const qualitySegmented = $<HTMLDivElement>('qualitySegmented');
-const reencodeOptions = $<HTMLDivElement>('reencodeOptions');
-const fpsOptions = $<HTMLDivElement>('fpsOptions');
-const qualityOptions = $<HTMLDivElement>('qualityOptions');
-const estimateRow = $<HTMLDivElement>('estimateRow');
-const estimateVal = $<HTMLSpanElement>('estimateVal');
-const modeDesc = $<HTMLParagraphElement>('modeDesc');
-const compatBanner = $<HTMLDivElement>('compatBanner');
-const progressBox = $<HTMLDivElement>('progressBox');
-const progressFill = $<HTMLDivElement>('progressFill');
-const jobStatusLabel = $<HTMLSpanElement>('jobStatusLabel');
-const wakeBadge = $<HTMLSpanElement>('wakeBadge');
-const jobPctLabel = $<HTMLSpanElement>('jobPctLabel');
-const jobStageLabel = $<HTMLDivElement>('jobStageLabel');
-const jobSpeedLabel = $<HTMLSpanElement>('jobSpeedLabel');
-const jobTimeLabel = $<HTMLSpanElement>('jobTimeLabel');
-const jobBytesLabel = $<HTMLSpanElement>('jobBytesLabel');
-const jobEtaLabel = $<HTMLSpanElement>('jobEtaLabel');
-const jobError = $<HTMLDivElement>('jobError');
-const cancelBtn = $<HTMLButtonElement>('cancelBtn');
-const downloadFallbackBtn = $<HTMLAnchorElement>('downloadFallbackBtn');
-const gpuBadge = $<HTMLSpanElement>('gpuBadge');
-const streamBadge = $<HTMLSpanElement>('streamBadge');
-const netBadge = $<HTMLSpanElement>('netBadge');
-const logsBtn = $<HTMLButtonElement>('logsBtn');
-const logsErrCount = $<HTMLSpanElement>('logsErrCount');
-const logsModal = $<HTMLDivElement>('logsModal');
-const logsMetaLine = $<HTMLParagraphElement>('logsMetaLine');
-const logsList = $<HTMLDivElement>('logsList');
-const copyLogsBtn = $<HTMLButtonElement>('copyLogsBtn');
-const downloadLogsBtn = $<HTMLButtonElement>('downloadLogsBtn');
-const clearLogsBtn = $<HTMLButtonElement>('clearLogsBtn');
-const closeLogsBtn = $<HTMLButtonElement>('closeLogsBtn');
-const installAppBtn = $<HTMLButtonElement>('installAppBtn');
-const themeToggleBtn = $<HTMLButtonElement>('themeToggleBtn');
-const dropOverlay = $<HTMLDivElement>('dropOverlay');
-
-const ICONS = {
-  check:
-    '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="m7 10.2 2 2 4-4.2"/></svg>',
-  warn:
-    '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2 2.6 16.2h14.8L10 3.2Z"/><path d="M10 8v4M10 14v.2"/></svg>',
-  info:
-    '<svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v4.5M10 6.5v.2"/></svg>',
-  grip: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6h.1M7 10h.1M7 14h.1M13 6h.1M13 10h.1M13 14h.1"/></svg>',
-  up: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 12 10 7.5 14.5 12"/></svg>',
-  down: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 8 10 12.5 14.5 8"/></svg>',
-  close: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8"/></svg>',
-  scissors:
-    '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="6.5" r="2.2"/><circle cx="6" cy="13.5" r="2.2"/><path d="M8 7.5 16 14M8 12.5 16 6"/></svg>',
-  pin: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 3.5 16.5 7.5l-2 2-1.5-.5-3 3 .5 2.5-1.5 1.5-2.5-2.5-3 3-.5-.5 3-3L4.5 10.5l1.5-1.5 2.5.5 3-3-.5-1.5 1.5-1.5Z"/></svg>',
-  film: '<svg class="sf empty-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/></svg>',
-};
-
-function initTheme(): void {
-  const saved = localStorage.getItem('vm-theme');
-  const preferred =
-    saved === 'light' || saved === 'dark'
-      ? saved
-      : window.matchMedia('(prefers-color-scheme: dark)').matches
-        ? 'dark'
-        : 'light';
-  document.documentElement.dataset.theme = preferred;
-
-  themeToggleBtn.addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem('vm-theme', next);
-  });
-}
-
-function fmtDuration(sec: number): string {
-  const rounded = Math.max(0, Math.round(sec || 0));
-  const h = Math.floor(rounded / 3600);
-  const m = Math.floor((rounded % 3600) / 60);
-  const s = rounded % 60;
-  return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
-}
-
-function fmtTimestampInput(sec: number): string {
-  const clamped = Math.max(0, sec);
-  const whole = Math.floor(clamped);
-  const frac = clamped - whole;
-  const h = Math.floor(whole / 3600);
-  const m = Math.floor((whole % 3600) / 60);
-  const s = whole % 60;
-  const base = [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
-  return frac >= 0.05 ? `${base}.${Math.round(frac * 10)}` : base;
-}
-
-function parseTimestampInput(raw: string, fallback: number): number {
-  const trimmed = raw.trim();
-  if (!trimmed) return fallback;
-  if (/^\d+(\.\d+)?$/.test(trimmed)) {
-    return Number(trimmed);
-  }
-  const parts = trimmed.split(':').map((p) => Number(p));
-  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return fallback;
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  return fallback;
-}
-
-function fmtSize(bytes: number): string {
-  if (!bytes) return '0 MB';
-  const gb = bytes / 1024 ** 3;
-  if (gb >= 1) return `${gb.toFixed(2)} GB`;
-  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-}
-
-function clipTrimmedDuration(c: ClipMetadata): number {
-  return Math.max(0, c.trimEnd - c.trimStart);
-}
-
-function isClipTrimmed(c: ClipMetadata): boolean {
-  return c.trimStart > 0.05 || c.trimEnd < c.durationSec - 0.05;
-}
-
-function setStatusChip(el: HTMLElement, text: string, tone: 'ok' | 'warn'): void {
-  el.className = `status-chip ${tone}`;
-  const textNode = el.querySelector('.status-text');
-  if (textNode) textNode.textContent = text;
-}
-
-function renderLogsUI(): void {
-  const errCount = getErrorCount();
-  logsErrCount.textContent = String(errCount);
-  logsErrCount.style.display = errCount > 0 ? 'inline-flex' : 'none';
-
-  if (logsModal.style.display === 'none') return;
-
-  const net = getNetworkInfo();
-  const netLabel = net
-    ? `IP: ${net.ip}${net.city || net.country ? ` (${[net.city, net.country].filter(Boolean).join(', ')})` : ''}`
-    : navigator.onLine
-      ? 'Syncing IP with /api/log…'
-      : 'Offline (local logs only)';
-  logsMetaLine.textContent = `Session ${getSessionId()} · ${netLabel} · ${getLogs().length} events`;
-
-  const entries = getLogs();
-  logsList.innerHTML = '';
-
-  if (entries.length === 0) {
-    logsList.innerHTML = '<div class="empty-sub">No diagnostics recorded yet.</div>';
-    return;
-  }
-
-  entries.forEach((entry) => {
-    const card = document.createElement('div');
-    card.className = `log-item ${entry.level === 'error' ? 'is-error' : ''}`;
-
-    const top = document.createElement('div');
-    top.className = 'log-item-top';
-
-    const lvl = document.createElement('span');
-    lvl.className = `log-lvl ${entry.level}`;
-    lvl.textContent = entry.level;
-
-    const evt = document.createElement('span');
-    evt.className = 'log-evt';
-    evt.textContent = entry.event;
-
-    const sync = document.createElement('span');
-    sync.className = 'log-sync';
-    sync.textContent = entry.syncedToServer ? 'Synced' : 'Local';
-
-    const tm = document.createElement('span');
-    tm.className = 'log-time';
-    tm.textContent = new Date(entry.clientTime).toLocaleTimeString();
-
-    top.append(lvl, evt, sync, tm);
-    card.appendChild(top);
-
-    const detailLines: string[] = [];
-    if (entry.timings) {
-      detailLines.push(`timings: ${JSON.stringify(entry.timings)}`);
-    }
-    if (entry.context) {
-      detailLines.push(`context: ${JSON.stringify(entry.context)}`);
-    }
-    if (entry.error) {
-      detailLines.push(
-        `error: ${entry.error.name}: ${entry.error.message}` +
-          (entry.error.source ? ` [${entry.error.source}]` : '') +
-          (entry.error.stack ? `\n${entry.error.stack}` : ''),
-      );
-    }
-
-    if (detailLines.length > 0) {
-      const pre = document.createElement('pre');
-      pre.className = 'log-details';
-      pre.textContent = detailLines.join('\n');
-      card.appendChild(pre);
-    }
-
-    logsList.appendChild(card);
-  });
-}
-
-logsBtn.addEventListener('click', () => {
-  logsModal.style.display = 'flex';
-  renderLogsUI();
-});
-
-closeLogsBtn.addEventListener('click', () => {
-  logsModal.style.display = 'none';
-});
-
-logsModal.addEventListener('click', (e) => {
-  if (e.target === logsModal) logsModal.style.display = 'none';
-});
-
-clearLogsBtn.addEventListener('click', () => {
-  clearLogs();
-  renderLogsUI();
-});
-
-copyLogsBtn.addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText(exportLogsJson());
-    copyLogsBtn.textContent = 'Copied';
-    setTimeout(() => {
-      copyLogsBtn.textContent = 'Copy JSON';
-    }, 1500);
-  } catch {
-    alert('Clipboard access denied. Use Download instead.');
-  }
-});
-
-downloadLogsBtn.addEventListener('click', () => {
-  const blob = new Blob([exportLogsJson()], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `clipjoin-logs-${Date.now()}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
-});
-
-subscribeLogs(renderLogsUI);
-
-function updateEnvironmentBadges(): void {
-  const hasDiskStream = typeof window.showSaveFilePicker === 'function';
-  if (hasDiskStream) {
-    setStatusChip(streamBadge, 'Disk Stream', 'ok');
-    streamBadge.title = 'Direct-to-disk streaming supported via File System Access API';
-  } else {
-    setStatusChip(streamBadge, 'Memory Save', 'warn');
-    streamBadge.title = 'Use Chrome or Edge for 2h+ multi-GB direct-to-disk streaming';
-  }
-
-  const updateNet = () => {
-    if (navigator.onLine) {
-      setStatusChip(netBadge, 'Offline Ready', 'ok');
-    } else {
-      setStatusChip(netBadge, 'Offline Active', 'ok');
-    }
-  };
-  updateNet();
-  window.addEventListener('online', updateNet);
-  window.addEventListener('offline', updateNet);
-
-  const gpuStart = performance.now();
-  void detectGpuCapabilities().then((gpu) => {
-    gpuCaps = gpu;
-    const gpuProbeMs = Math.round(performance.now() - gpuStart);
-    const codecs = gpu.supportedHardwareCodecs.map((c) => c.toUpperCase()).join('/');
-
-    if (gpu.isHardwareLikely) {
-      const label = gpu.adapterName ? `HW: ${gpu.adapterName}` : `HW ${codecs}`;
-      setStatusChip(gpuBadge, label.length > 26 ? `${label.slice(0, 25)}…` : label, 'ok');
-      gpuBadge.title =
-        `GPU: ${gpu.adapterName ?? 'Detected'} | Hardware encode: ${codecs}` +
-        (gpu.optimusHint
-          ? ' (Dual-GPU Windows tip: click for steps to switch Chrome/Edge to NVIDIA NVENC)'
-          : '');
-    } else {
-      setStatusChip(gpuBadge, 'CPU Encode', 'warn');
-      gpuBadge.title =
-        `GPU: ${gpu.adapterName ?? 'Unknown'} — WebCodecs hardware encode not reported; click for GPU setup tips.`;
-    }
-
-    gpuBadge.style.cursor = 'pointer';
-    gpuBadge.onclick = () => {
-      const base =
-        `Active Browser GPU: ${gpu.adapterName ?? 'Unknown'}\n` +
-        `Hardware Codecs (1080p): ${codecs || 'None reported (CPU fallback)'}`;
-      const tip = gpu.optimusHint
-        ? `\n\nUsing a laptop with NVIDIA?\nWindows forces browsers onto the integrated GPU by default (so WebCodecs uses Intel/AMD instead of NVIDIA NVENC).\n\nTo enable NVIDIA:\n1. Open Windows Settings → System → Display → Graphics\n2. Select Chrome or Edge → Options → "High performance" (NVIDIA GPU)\n3. Fully quit Chrome/Edge (Task Manager / chrome://restart) and reopen ClipJoin.`
-        : '';
-      alert(base + tip);
-    };
-
-    void logEvent({
-      event: 'session_start',
-      timings: { gpuProbeMs },
-      context: {
-        gpuAdapter: gpu.adapterName,
-        gpuVendor: gpu.vendor,
-        hwCodecs: gpu.supportedHardwareCodecs,
-        hardwareReady: gpu.isHardwareLikely,
-        diskStream: hasDiskStream,
-        online: navigator.onLine,
-        viewport: `${window.innerWidth}x${window.innerHeight}`,
-        screen: `${window.screen.width}x${window.screen.height}`,
-      },
-    });
-  });
-}
-
-async function acquireWakeLock(): Promise<void> {
-  if (!('wakeLock' in navigator) || wakeLockSentinel) return;
-  try {
-    wakeLockSentinel = await navigator.wakeLock.request('screen');
-    wakeBadge.style.display = 'inline-flex';
-    wakeLockSentinel.addEventListener('release', () => {
-      wakeLockSentinel = null;
-      wakeBadge.style.display = 'none';
-    });
-  } catch {
-    wakeBadge.style.display = 'none';
-  }
-}
-
-async function releaseWakeLock(): Promise<void> {
-  if (!wakeLockSentinel) {
-    wakeBadge.style.display = 'none';
-    return;
-  }
-  try {
-    await wakeLockSentinel.release();
-  } catch {
-    // Ignore if already released
-  } finally {
-    wakeLockSentinel = null;
-    wakeBadge.style.display = 'none';
-  }
-}
-
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && isBusy) {
-    void acquireWakeLock();
-  }
-});
-
-window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
-  deferredInstallPrompt = e as BeforeInstallPromptEvent;
-  installAppBtn.style.display = 'inline-flex';
-});
-
-installAppBtn.addEventListener('click', async () => {
-  if (!deferredInstallPrompt) return;
-  await deferredInstallPrompt.prompt();
-  await deferredInstallPrompt.userChoice;
-  deferredInstallPrompt = null;
-  installAppBtn.style.display = 'none';
-});
 
 function setupSegmented<T extends string>(container: HTMLElement, onChange: (value: T) => void): void {
   container.addEventListener('click', (e) => {
@@ -1658,8 +1296,12 @@ setupSegmented<QualityPreset>(qualitySegmented, (val) => {
 
 initGlobalErrorHandlers();
 initTheme();
-updateEnvironmentBadges();
+initLogsModal();
+initWakeLock(() => isBusy);
+initInstallPrompt();
+updateEnvironmentBadges((gpu) => {
+  gpuCaps = gpu;
+});
 updateModeDescription();
 renderQueue();
-renderLogsUI();
 void refreshPinnedBar();

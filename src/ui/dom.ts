@@ -1,0 +1,65 @@
+export const $ = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing element #${id}`);
+  return el as T;
+};
+
+export const fileInput = $<HTMLInputElement>('fileInput');
+export const queueList = $<HTMLDivElement>('queueList');
+export const pinnedBar = $<HTMLDivElement>('pinnedBar');
+export const pinnedPills = $<HTMLDivElement>('pinnedPills');
+export const applyPinnedBtn = $<HTMLButtonElement>('applyPinnedBtn');
+export const profileBar = $<HTMLDivElement>('profileBar');
+export const profilePills = $<HTMLDivElement>('profilePills');
+export const normalizeAllBtn = $<HTMLButtonElement>('normalizeAllBtn');
+export const addIntroBtn = $<HTMLButtonElement>('addIntroBtn');
+export const addVideosBtn = $<HTMLButtonElement>('addVideosBtn');
+export const addOutroBtn = $<HTMLButtonElement>('addOutroBtn');
+export const clearBtn = $<HTMLButtonElement>('clearBtn');
+export const mixBtn = $<HTMLButtonElement>('mixBtn');
+export const modeSegmented = $<HTMLDivElement>('modeSegmented');
+export const containerSegmented = $<HTMLDivElement>('containerSegmented');
+export const resSegmented = $<HTMLDivElement>('resSegmented');
+export const fpsSegmented = $<HTMLDivElement>('fpsSegmented');
+export const qualitySegmented = $<HTMLDivElement>('qualitySegmented');
+export const reencodeOptions = $<HTMLDivElement>('reencodeOptions');
+export const fpsOptions = $<HTMLDivElement>('fpsOptions');
+export const qualityOptions = $<HTMLDivElement>('qualityOptions');
+export const estimateRow = $<HTMLDivElement>('estimateRow');
+export const estimateVal = $<HTMLSpanElement>('estimateVal');
+export const modeDesc = $<HTMLParagraphElement>('modeDesc');
+export const compatBanner = $<HTMLDivElement>('compatBanner');
+export const progressBox = $<HTMLDivElement>('progressBox');
+export const progressFill = $<HTMLDivElement>('progressFill');
+export const jobStatusLabel = $<HTMLSpanElement>('jobStatusLabel');
+export const wakeBadge = $<HTMLSpanElement>('wakeBadge');
+export const jobPctLabel = $<HTMLSpanElement>('jobPctLabel');
+export const jobStageLabel = $<HTMLDivElement>('jobStageLabel');
+export const jobSpeedLabel = $<HTMLSpanElement>('jobSpeedLabel');
+export const jobTimeLabel = $<HTMLSpanElement>('jobTimeLabel');
+export const jobBytesLabel = $<HTMLSpanElement>('jobBytesLabel');
+export const jobEtaLabel = $<HTMLSpanElement>('jobEtaLabel');
+export const jobError = $<HTMLDivElement>('jobError');
+export const cancelBtn = $<HTMLButtonElement>('cancelBtn');
+export const downloadFallbackBtn = $<HTMLAnchorElement>('downloadFallbackBtn');
+export const gpuBadge = $<HTMLSpanElement>('gpuBadge');
+export const streamBadge = $<HTMLSpanElement>('streamBadge');
+export const netBadge = $<HTMLSpanElement>('netBadge');
+export const logsBtn = $<HTMLButtonElement>('logsBtn');
+export const logsErrCount = $<HTMLSpanElement>('logsErrCount');
+export const logsModal = $<HTMLDivElement>('logsModal');
+export const logsMetaLine = $<HTMLParagraphElement>('logsMetaLine');
+export const logsList = $<HTMLDivElement>('logsList');
+export const copyLogsBtn = $<HTMLButtonElement>('copyLogsBtn');
+export const downloadLogsBtn = $<HTMLButtonElement>('downloadLogsBtn');
+export const clearLogsBtn = $<HTMLButtonElement>('clearLogsBtn');
+export const closeLogsBtn = $<HTMLButtonElement>('closeLogsBtn');
+export const installAppBtn = $<HTMLButtonElement>('installAppBtn');
+export const themeToggleBtn = $<HTMLButtonElement>('themeToggleBtn');
+export const dropOverlay = $<HTMLDivElement>('dropOverlay');
+
+export function setStatusChip(el: HTMLElement, text: string, tone: 'ok' | 'warn'): void {
+  el.className = `status-chip ${tone}`;
+  const textNode = el.querySelector('.status-text');
+  if (textNode) textNode.textContent = text;
+}
