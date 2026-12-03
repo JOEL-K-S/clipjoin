@@ -1,7 +1,7 @@
 import './styles.css';
 import { detectGpuCapabilities } from './gpu';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
-import { analyzeCompatibility, probeVideoFile } from './probe';
+import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import { clearPinnedSlot, getPinnedSummary, loadPinnedSlot, savePinnedSlot, type PinnedSlot } from './storage';
 import {
   clearLogs,
@@ -15,6 +15,7 @@ import {
   logEvent,
   serializeError,
   subscribeLogs,
+  registerSensitiveName,
 } from './telemetry';
 import type {
   ClipMetadata,
@@ -28,6 +29,29 @@ import type {
   TargetResolution,
 } from './types';
 import type { WorkerNormalizeMessage, WorkerOutboundMessage, WorkerStartMessage } from './worker';
+
+/** Probe a file and remember its name so telemetry never sends it off-device. */
+function probeVideoFile(
+  file: File,
+  id: string,
+  fileHandle?: FileSystemFileHandle,
+): ReturnType<typeof probeVideoHeaders> {
+  registerSensitiveName(file.name);
+  return probeVideoHeaders(file, id, fileHandle);
+}
+
+const HTML_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+/** Escape user-controlled text (e.g. file names) before it goes into innerHTML. */
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -994,12 +1018,12 @@ function renderQueue(): void {
     compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add at least two videos—such as an <strong>Intro</strong>, your <strong>Main</strong> video, and an <strong>Outro</strong>—to inspect compatibility.</div>`;
   } else if (compat?.canPacketCopy) {
     compatBanner.className = 'callout ok';
-    compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All ${clips.length} clips match ${compat.referenceName}.</strong> Instant lossless packet copy is ready with zero re-encoding.</div>`;
+    compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All ${clips.length} clips match ${escapeHtml(compat.referenceName)}.</strong> Instant lossless packet copy is ready with zero re-encoding.</div>`;
   } else if (compat) {
     const matchingCount = clips.length - compat.mismatchedIndices.length;
-    const details = compat.reasons.map((r) => `• ${r}`).join('<br>');
+    const details = compat.reasons.map((r) => `• ${escapeHtml(r)}`).join('<br>');
     compatBanner.className = 'callout warn';
-    compatBanner.innerHTML = `${ICONS.warn}<div class="callout-body"><strong>${matchingCount} of ${clips.length} clips match dominant profile</strong> (<em>${compat.referenceName}</em>):<br>${details}<br>You can convert mismatched short clips to match settings, or export with hardware WebCodecs re-encoding.</div>`;
+    compatBanner.innerHTML = `${ICONS.warn}<div class="callout-body"><strong>${matchingCount} of ${clips.length} clips match dominant profile</strong> (<em>${escapeHtml(compat.referenceName)}</em>):<br>${details}<br>You can convert mismatched short clips to match settings, or export with hardware WebCodecs re-encoding.</div>`;
   }
 
   if (clips.length === 0) {

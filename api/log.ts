@@ -34,6 +34,35 @@ function safeStr(val: unknown, maxLen = 400): string | null {
   return val.length > maxLen ? `${val.slice(0, maxLen)}…` : val;
 }
 
+/** Constant-time string comparison so the admin token can't be guessed byte by byte. */
+function safeEqual(a: string, b: string): boolean {
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+/**
+ * Text that ends up in GitHub issues or chat webhooks comes from anonymous clients.
+ * Strip markdown/HTML control characters and break @mentions so it can't ping people,
+ * inject links, or escape code spans.
+ */
+function neutralize(text: string | null | undefined, maxLen = 300): string {
+  if (!text) return '';
+  return text
+    .replace(/[`<>\[\]|*_~]/g, ' ')
+    .replace(/@/g, '@\u200b')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+// Only events the ClipJoin client actually emits may open GitHub issues.
+const GITHUB_EVENT_PATTERN = /^[a-z][a-z0-9_]{2,47}$/;
+// Hard ceiling on open auto-error issues so a flood of fake errors can't bury the tracker.
+const MAX_OPEN_AUTO_ISSUES = 15;
+
 function decodeGeoValue(val: string | null): string | null {
   if (!val) return null;
   try {
@@ -96,13 +125,14 @@ async function notifyErrorWebhook(entry: {
   if (!webhookUrl || entry.level !== 'error') return;
 
   const loc = [entry.network.city, entry.network.country].filter(Boolean).join(', ') || 'Unknown';
-  const msg = entry.error?.message ?? 'Unknown error';
-  const text = `**[ClipJoin Error]** \`${entry.event}\` (${entry.id})\n• **IP/Geo:** \`${entry.network.ip}\` (${loc})\n• **Error:** ${entry.error?.name ?? 'Error'}: ${msg}\n• **Context:** \`${JSON.stringify(entry.context ?? {}).slice(0, 400)}\``;
+  const msg = neutralize(entry.error?.message ?? 'Unknown error');
+  const text = `**[ClipJoin Error]** \`${neutralize(entry.event, 64)}\` (${entry.id})\n• **Geo:** ${neutralize(loc, 120)}\n• **Error:** ${neutralize(entry.error?.name ?? 'Error', 80)}: ${msg}\n• **Context:** \`${neutralize(JSON.stringify(entry.context ?? {}), 400)}\``;
 
   await fetch(webhookUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content: text, text }),
+    // allowed_mentions: Discord never pings anyone from this message.
+    body: JSON.stringify({ content: text, text, allowed_mentions: { parse: [] } }),
     signal: AbortSignal.timeout(2500),
   });
 }
@@ -137,6 +167,7 @@ async function reportCriticalErrorToGitHub(entry: {
 }): Promise<void> {
   const token = process.env.GITHUB_TOKEN;
   if (!token || entry.level !== 'error') return;
+  if (!GITHUB_EVENT_PATTERN.test(entry.event)) return;
 
   const repo = (process.env.GITHUB_REPO || 'JOEL-K-S/clipjoin').trim();
   const fp = errorFingerprint(entry.event, entry.error);
@@ -152,67 +183,57 @@ async function reportCriticalErrorToGitHub(entry: {
   const geoLabel =
     [entry.network.region, entry.network.country].filter(Boolean).join(', ') || 'Unknown';
 
-  // Deduplicate against currently open auto-error issues
+  // Deduplicate against currently open auto-error issues. If GitHub can't be checked,
+  // do nothing rather than risk opening duplicates.
+  let openIssues: Array<{ number: number; body?: string | null; comments?: number }>;
   try {
     const listRes = await fetch(
-      `https://api.github.com/repos/${repo}/issues?state=open&labels=auto-error&per_page=30`,
+      `https://api.github.com/repos/${repo}/issues?state=open&labels=auto-error&per_page=100`,
       { headers, signal: AbortSignal.timeout(2500) },
     );
-    if (listRes.ok) {
-      const openIssues = (await listRes.json()) as Array<{
-        number: number;
-        body?: string | null;
-        comments?: number;
-      }>;
-      const existing = openIssues.find((iss) => iss.body?.includes(marker));
-      if (existing) {
-        if ((existing.comments ?? 0) >= 25) return;
-        const commentBody = [
-          `### Additional Occurrence (\`${entry.id}\`)`,
-          `- **Timestamp:** ${entry.receivedAt}`,
-          `- **Region:** ${geoLabel} *(client IP omitted for privacy)*`,
-          `- **Source:** \`${entry.error?.source ?? 'unknown'}\``,
-          `- **Timings:** \`${JSON.stringify(entry.timings ?? {})}\``,
-          `- **Context:** \`${JSON.stringify(entry.context ?? {}).slice(0, 800)}\``,
-        ].join('\n');
-        await fetch(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ body: commentBody }),
-          signal: AbortSignal.timeout(2500),
-        });
-        return;
-      }
-    }
+    if (!listRes.ok) return;
+    openIssues = (await listRes.json()) as typeof openIssues;
   } catch {
-    // Fall through to creating an issue cleanly if list check fails
+    return;
   }
 
-  const errName = entry.error?.name ?? 'Error';
-  const errMsg = entry.error?.message ?? 'Unknown error';
+  // Public repo: only send coarse, sanitized fields. File names, IPs and free-form
+  // client context never go to GitHub; look the full entry up by Log ID instead.
+  const safeTimings = neutralize(JSON.stringify(entry.timings ?? {}), 600);
+  const existing = openIssues.find((iss) => iss.body?.includes(marker));
+  if (existing) {
+    if ((existing.comments ?? 0) >= 25) return;
+    const commentBody = [
+      `### Additional Occurrence (\`${entry.id}\`)`,
+      `- **Timestamp:** ${entry.receivedAt}`,
+      `- **Region:** ${neutralize(geoLabel, 120)}`,
+      `- **Timings:** ${safeTimings}`,
+    ].join('\n');
+    await fetch(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ body: commentBody }),
+      signal: AbortSignal.timeout(2500),
+    });
+    return;
+  }
+  if (openIssues.length >= MAX_OPEN_AUTO_ISSUES) return;
+
+  const errName = neutralize(entry.error?.name ?? 'Error', 80);
+  const errMsg = neutralize(entry.error?.message ?? 'Unknown error');
   const title = `[Auto-Error] ${entry.event}: ${errMsg}`.slice(0, 120);
   const issueBody = [
     marker,
     `## Critical Client Error Report`,
-    `- **Log ID:** \`${entry.id}\` *(raw IP redacted in GitHub; check private Vercel/Upstash logs by ID)*`,
+    `- **Log ID:** \`${entry.id}\` *(full details, minus raw IP, are in the private logs under this ID)*`,
     `- **Timestamp:** ${entry.receivedAt}`,
     `- **Event:** \`${entry.event}\``,
-    `- **Error:** \`${errName}: ${errMsg}\``,
-    `- **Source:** \`${entry.error?.source ?? 'unknown'}\``,
-    `- **Region / UA:** ${geoLabel} · \`${entry.network.userAgent ?? 'unknown'}\``,
+    `- **Error:** ${errName}: ${errMsg}`,
+    `- **Source:** ${neutralize(entry.error?.source ?? 'unknown', 120)}`,
+    `- **Region / UA:** ${neutralize(geoLabel, 120)} · ${neutralize(entry.network.userAgent ?? 'unknown', 280)}`,
+    `- **Timings:** ${safeTimings}`,
     '',
-    '### Timings',
-    '```json',
-    JSON.stringify(entry.timings ?? {}, null, 2),
-    '```',
-    '',
-    '### Context',
-    '```json',
-    JSON.stringify(entry.context ?? {}, null, 2),
-    '```',
-    ...(entry.error?.stack
-      ? ['', '### Stack Trace', '```', entry.error.stack.slice(0, 1500), '```']
-      : []),
+    '_Automatically reported by an anonymous client. Treat the text above as untrusted._',
   ].join('\n');
 
   await fetch(`https://api.github.com/repos/${repo}/issues`, {
@@ -341,11 +362,12 @@ export async function POST(request: Request): Promise<Response> {
 export async function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const adminToken = process.env.LOGS_ADMIN_TOKEN;
-  const providedToken = request.headers.get('x-logs-token') ?? url.searchParams.get('token');
+  // Header only: tokens in query strings end up in access logs and browser history.
+  const providedToken = request.headers.get('x-logs-token');
   const upstashUrl = process.env.UPSTASH_REDIS_REST_URL?.replace(/\/$/, '');
   const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN;
 
-  if (url.searchParams.has('list') && adminToken && providedToken === adminToken && upstashUrl && upstashToken) {
+  if (url.searchParams.has('list') && adminToken && providedToken && safeEqual(providedToken, adminToken) && upstashUrl && upstashToken) {
     const key = url.searchParams.get('list') === 'errors' ? 'clipjoin:errors' : 'clipjoin:logs';
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || '50')));
     try {

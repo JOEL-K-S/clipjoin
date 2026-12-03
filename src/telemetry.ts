@@ -30,6 +30,42 @@ const MAX_LOGS = 250;
 const SESSION_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
 type Listener = () => void;
+
+// File names are personal data. Local diagnostics keep them (they never leave the
+// device), but anything sent to /api/log is scrubbed of them first.
+const sensitiveNames = new Set<string>();
+const NAME_KEYS = /^(fileName|clipName|referenceName|refClipName|suggestedFileName)$/i;
+const FILE_LIKE = /[^\s/\\'"`:()<>]+\.(mp4|m4v|mov|mkv|webm|avi|mts|m2ts|3gp|flv|wmv)\b/gi;
+
+export function registerSensitiveName(fileName: string): void {
+  if (!fileName) return;
+  sensitiveNames.add(fileName);
+  const base = fileName.replace(/\.[^.]+$/, '');
+  if (base.length >= 3) sensitiveNames.add(base);
+}
+
+function redactString(value: string): string {
+  let out = value;
+  const names = Array.from(sensitiveNames).sort((a, b) => b.length - a.length);
+  for (const name of names) {
+    if (out.includes(name)) out = out.split(name).join('<file>');
+  }
+  return out.replace(FILE_LIKE, '<file>');
+}
+
+export function redactForServer<T>(value: T): T {
+  if (typeof value === 'string') return redactString(value) as T;
+  if (Array.isArray(value)) return value.map((v) => redactForServer(v)) as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+      if (NAME_KEYS.test(key) && typeof v === 'string') continue;
+      out[key] = redactForServer(v);
+    }
+    return out as T;
+  }
+  return value;
+}
 const listeners = new Set<Listener>();
 let logs: DiagnosticEntry[] = loadStoredLogs();
 let networkInfo: TelemetryNetworkInfo | null = null;
@@ -156,15 +192,17 @@ export async function logEvent(params: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
-      body: JSON.stringify({
-        event: entry.event,
-        level: entry.level,
-        sessionId: entry.sessionId,
-        clientTime: entry.clientTime,
-        timings: entry.timings,
-        context: entry.context,
-        error: entry.error,
-      }),
+      body: JSON.stringify(
+        redactForServer({
+          event: entry.event,
+          level: entry.level,
+          sessionId: entry.sessionId,
+          clientTime: entry.clientTime,
+          timings: entry.timings,
+          context: entry.context,
+          error: entry.error,
+        }),
+      ),
     });
     if (res.ok) {
       const data = (await res.json()) as {
