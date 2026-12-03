@@ -1,6 +1,7 @@
 import './styles.css';
 import { buildChapters, formatYouTubeChapters, youTubeChapterWarnings } from './chapters';
 import { losslessPartStarts } from './engine/keyframes';
+import { grabFrame, thumbnailFileName, type ThumbnailFormat } from './thumbnail';
 import { buildBatchJobs, summarizeBatch, uniqueFileName, type BatchOutcome } from './batch';
 import { chooseMixPlan, describeExportPlan, preflightMix } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
@@ -1079,6 +1080,15 @@ function renderQueue(): void {
           }</span>
           <button type="button" class="trim-reset-btn" ${isBusy || !trimmed ? 'disabled' : ''}>Reset</button>
         </div>
+        <div class="trim-frame">
+          <label class="trim-field">
+            <span>Frame at</span>
+            <input type="text" class="trim-input trim-frame-input" value="${fmtTimestampInput(frameTimes.get(c.id) ?? ranges[0].start)}" />
+          </label>
+          <button type="button" class="trim-frame-btn" data-format="jpeg" title="Save this frame as a JPG thumbnail">Save JPG</button>
+          <button type="button" class="trim-frame-btn" data-format="png" title="Save this frame as a lossless PNG">Save PNG</button>
+          <span class="trim-frame-status" role="status"></span>
+        </div>
       `;
 
       const commitTrim = () => {
@@ -1098,12 +1108,12 @@ function renderQueue(): void {
       drawer.addEventListener('focusout', (ev) => {
         const next = ev.relatedTarget as Node | null;
         if (next && drawer.contains(next)) return;
-        const edited = Array.from(drawer.querySelectorAll<HTMLInputElement>('.trim-input')).some(
+        const edited = Array.from(drawer.querySelectorAll<HTMLInputElement>('.trim-range .trim-input')).some(
           (el) => el.value !== el.defaultValue,
         );
         if (edited) commitTrim();
       });
-      drawer.querySelectorAll<HTMLInputElement>('.trim-input').forEach((input) => {
+      drawer.querySelectorAll<HTMLInputElement>('.trim-range .trim-input').forEach((input) => {
         input.addEventListener('keydown', (ev) => {
           if (ev.key === 'Enter') {
             ev.preventDefault();
@@ -1128,6 +1138,26 @@ function renderQueue(): void {
         if (!extra) return;
         setRanges(c, [...ranges, extra]);
         recomputeAndRender();
+      });
+
+      const frameInput = drawer.querySelector('.trim-frame-input') as HTMLInputElement;
+      const frameStatus = drawer.querySelector('.trim-frame-status') as HTMLSpanElement;
+      frameInput.addEventListener('change', () => {
+        frameTimes.set(c.id, clampFrameTime(c, parseTimestampInput(frameInput.value, ranges[0].start)));
+      });
+      frameInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          (drawer.querySelector('.trim-frame-btn') as HTMLButtonElement).click();
+        }
+      });
+      drawer.querySelectorAll<HTMLButtonElement>('.trim-frame-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const t = clampFrameTime(c, parseTimestampInput(frameInput.value, ranges[0].start));
+          frameTimes.set(c.id, t);
+          frameInput.value = fmtTimestampInput(t);
+          void saveFrame(c, t, btn.dataset.format === 'png' ? 'png' : 'jpeg', frameStatus);
+        });
       });
 
       (drawer.querySelector('.trim-reset-btn') as HTMLButtonElement).addEventListener('click', () => {
@@ -1608,6 +1638,56 @@ mixBtn.addEventListener('click', async () => {
  * with a 0-byte "video". Files with content (e.g. an overwritten original that the
  * aborted write left intact) are never touched.
  */
+// ---------- Thumbnail grab ----------
+
+const frameTimes = new Map<string, number>();
+
+function clampFrameTime(clip: ClipMetadata, t: number): number {
+  return Math.min(Math.max(0, t), Math.max(0, clip.durationSec - 0.05));
+}
+
+async function saveFrame(
+  clip: ClipMetadata,
+  timeSec: number,
+  format: ThumbnailFormat,
+  statusEl: HTMLElement,
+): Promise<void> {
+  const name = thumbnailFileName(clip.name, timeSec, format);
+  let handle: FileSystemFileHandle | null = null;
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [
+          format === 'png'
+            ? { description: 'PNG image', accept: { 'image/png': ['.png'] } }
+            : { description: 'JPEG image', accept: { 'image/jpeg': ['.jpg', '.jpeg'] } },
+        ],
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      handle = null;
+    }
+  }
+  statusEl.textContent = 'Grabbing frame…';
+  try {
+    const blob = await grabFrame(clip.file, timeSec, format);
+    if (handle) {
+      const w = await handle.createWritable();
+      await w.write(blob);
+      await w.close();
+    } else {
+      downloadBlob(blob, name);
+    }
+    statusEl.textContent = `Saved ${handle?.name ?? name}`;
+    void logEvent({ event: 'thumbnail_saved', context: { format, bytes: blob.size } });
+  } catch (err) {
+    if (handle) await removeEmptyOutput(handle);
+    statusEl.textContent = `Could not save the frame: ${err instanceof Error ? err.message : String(err)}`;
+    void logError('thumbnail_error', err, 'grabFrame', { fileName: clip.name });
+  }
+}
+
 // ---------- Batch: the saved intro/outro around many main videos ----------
 
 interface DirectoryPickerWindow {

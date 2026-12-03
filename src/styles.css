@@ -1471,3 +1471,31 @@ input.trim-input.name-template-input {
 .job-error {
   white-space: pre-line;
 }
+
+/* Thumbnail grab (inside the trim drawer) */
+.trim-frame {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border-strong);
+}
+.trim-frame-btn {
+  background: none;
+  border: 1px solid var(--border-strong);
+  color: var(--blue);
+  font-size: 0.76rem;
+  font-weight: 550;
+  cursor: pointer;
+  padding: 0.25rem 0.6rem;
+  border-radius: 6px;
+}
+.trim-frame-btn:hover {
+  background: var(--blue-tint);
+}
+.trim-frame-status {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
