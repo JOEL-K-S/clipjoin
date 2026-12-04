@@ -6,91 +6,112 @@
 
 ---
 
-## 1. Product Vision & Chat Evolution
+## 1. Product Vision & Feature Evolution
 
-ClipJoin started from a clear workflow problem: **joining an Intro, a long 2-hour+ multi-GB Main video, and an Outro in exact order without scrubbing/previewing timelines, without uploading multi-GB files, and without requiring users to install FFmpeg or Python locally.**
+ClipJoin started from a clear workflow problem: **joining an Intro, a long 2-hour+ multi-GB Main video, and an Outro in exact order without full-file preview decoding, without uploading multi-GB files, and without requiring users to install FFmpeg or Python locally.**
 
-### Key Decisions & Ideas Across Sessions
+### Key Decisions & Features Across Sessions
 
 1. **Preview-Free, Zero-Upload Architecture:**
-   - Instead of loading multi-GB files into RAM or decoding video previews, ClipJoin reads container headers lazily using Mediabunny's `BlobSource` (`file.slice()`).
+   - Reads container headers lazily using Mediabunny's `BlobSource` (`file.slice()`).
    - Uses Chrome/Edge's File System Access API (`showSaveFilePicker`) + Mediabunny `StreamTarget` to stream gigabytes directly onto disk chunk-by-chunk, falling back to `BufferTarget` + Blob download on browsers without `showSaveFilePicker`.
 
-2. **Hybrid Auto Mixing (`Lossless Copy` vs `Hardware WebCodecs Re-encode`):**
-   - When clips share matching codecs, profiles, SPS/PPS headers (`videoDescriptionHex`), dimensions, FPS, and audio settings, **Auto** mode performs instant **lossless packet copy** at disk speed.
-   - When formats differ, **Auto** (or **Re-encode**) decodes and re-encodes via browser **WebCodecs** (`VideoSampleSink` / `VideoSampleSource` + pure-TS audio resampler).
+2. **Hybrid Mixing Engine (`copy` / `audio` / `reencode`) + In-Band H.264 Headers (`avc3`):**
+   - **`copy` (Instant Lossless):** When all clips match (codecs, profiles, SPS/PPS, dimensions, FPS, audio), packets copy directly at disk speed.
+   - **In-band Headers (`avc3` in MP4 / in-band SPS/PPS in MKV):** Enabled by default (`src/engine/inband.ts`) so H.264 clips whose headers differ only in `SPS/PPS` or level (such as normalized intros/outros from WebCodecs joined onto a long recording) stay lossless by injecting SPS/PPS before sync keyframes (`avc1` continues to be emitted when clips already match). Users needing strict Safari/QuickTime compatibility can uncheck it.
+   - **`audio` (Lossless Video + Re-encoded Audio):** When video can copy losslessly (including via `avc3`) and only audio differs—or when **Match audio levels** or per-clip **Audio Gain/Mute** is used in Auto mode—video packets stay untouched while only audio is decoded, scaled, and re-encoded.
+   - **`reencode` (Hardware WebCodecs):** Used when video properties differ (resolution, FPS, chroma/bit depth, codec), when forced, or when **Fade between clips** (`0.5 s` / `1 s`) is enabled.
 
-3. **Apple HIG Redesign & Offline-First PWA:**
-   - Redesigned into an Apple Human Interface Guidelines Light & Dark workspace with `vite-plugin-pwa` (Workbox service worker precache) so the app installs as a desktop/mobile PWA and runs **100% offline**.
+3. **Interactive Trim Timeline, Multi-Part Trim, Lossless Keyframe Snap & Thumbnail Export:**
+   - Multi-part keep ranges (`TrimRange[]` in `src/trimRanges.ts`, `expandClipRanges`) let users keep multiple segments of one clip.
+   - Visual timeline line (`src/ui/trimTimeline.ts`) displays kept parts, draggable start/end handles (`Shift` = `10×` fine precision, `ArrowLeft`/`ArrowRight` nudging), hover timestamps, keyframe-snapped cut indicators (`losslessPartStarts` in `src/engine/keyframes.ts`), and a synced `Frame at` playhead line for `Save JPG` / `Save PNG` (`src/thumbnail.ts`).
 
-4. **5 Core Competitive Upgrades:**
-   - **Screen Wake Lock** (`navigator.wakeLock.request('screen')`) during long exports + visible `Screen Awake` indicator.
-   - **Saved Default Intro & Outro Handles** in IndexedDB (`FileSystemFileHandle` or ≤ 180 MB `File` fallback).
-   - **Per-Clip Start/End Trimming** inline in the queue (works in both packet-copy and re-encode modes without a preview player).
-   - **Encoding Quality Presets** (`Compact`, `Balanced`, `High`) + dynamic **Estimated Output** size readout.
-   - **Dedicated Web Worker Offloading** (`src/worker.ts`) with pure-TypeScript audio resampling so UI stays responsive during multi-GB exports.
+4. **Per-Clip Audio Gain, Mute & Live Web Audio Preview:**
+   - Each clip with audio supports independent `-24 dB` to `+12 dB` gain and mute (`audioGainDb`, `audioMuted`), persisted across sessions and clip normalization, and multiplied cleanly with auto-loudness gains (`ITU-R BS.1770-4` `LoudnessMeter` in `src/engine/loudness.ts`).
+   - Lazy Web Audio preview player (`src/ui/audioPreview.ts`) streams from disk via `<video>` Object URL → `GainNode` → `AnalyserNode` (`Peak!` clipping alert at `>= 0.99`), syncs with the trim timeline line, skips dropped trim gaps live, and revokes Object URLs immediately on stop or export start.
 
-5. **Rebranding & Google Search SEO:**
-   - Selected brand **ClipJoin** with title `ClipJoin — Free Offline Video Merger & Lossless Intro/Outro Joiner`, `public/robots.txt`, `public/sitemap.xml`, Open Graph/Twitter cards, semantic footer cards, JSON-LD `SoftwareApplication` schema, and public Vercel production access (`ssoProtection.deploymentType = "preview"`).
+5. **Workflow Upgrades (`Profiles`, `Batch`, `Restore Queue`, `YouTube Chapters`, `PWA`):**
+   - **Named Profiles & File-Name Templates (`src/profiles.ts`):** Separate pinned Intro/Outro slots + custom naming templates (`{main}`, `{intro}`, `{outro}`, `{profile}`, `{date}`, `{time}`, `{clips}`).
+   - **Batch Export (`src/batch.ts`):** Wraps multiple selected main videos with the active profile's saved Intro/Outro into a folder (`showDirectoryPicker`) or sequential downloads.
+   - **Session Restore (`src/session.ts`):** Automatically saves queue handles/trims/audio gains to IndexedDB and offers one-click queue restoration after reload.
+   - **YouTube Chapters (`src/chapters.ts`):** Builds copyable timestamp lists (`0:00 ...`) from real engine-emitted `MixSegment[]` boundaries (including keyframe-snapped offsets).
+   - **Apple HIG Light/Dark Theme, Offline PWA & Screen Wake Lock:** Works 100% offline via `vite-plugin-pwa` Workbox precache.
 
-6. **Smart Profile Grouping, Normalization & FPS/CFR Fixes:**
-   - Rank detected profiles by **longest total trimmed duration** (tie-broken by clip count) so short intros/outros never force re-encoding a 2-hour main clip.
-   - Added **Match Main** / **Convert N Mismatched** normalization for differing short clips, **FPS mismatch detection**, and **Constant Frame Rate (CFR)** frame pacing (`Match / 30 / 60 / 24 / VFR`) with explicit `frameRate` muxer timescale metadata.
-   - Added **GPU / Hardware Acceleration** probing (`prefer-hardware`, WebGPU `high-performance` adapter hints, WebGL fallback, and Windows Optimus dual-GPU guidance).
+6. **Simple / Advanced Interface Mode & Mobile UX:**
+   - Segmented `Simple | Advanced` toggle (`src/ui/viewMode.ts`) in the top bar: defaults to **Simple** on mobile (`≤ 920px`) and **Advanced** on desktop unless changed manually.
+   - **Simple view** runs clean Full Auto defaults (`auto`, `mp4`, `avc3` on, `high` quality, no fade/loudness surprises), replaces technical codec warnings with calm single-line status, anchors a sticky frosted bottom Merge bar on mobile, and tucks per-clip Audio Play/Gain inside the clip's Trim drawer (with `32px` invisible finger hit areas on timeline handles and `16px` mobile inputs to prevent iOS Safari zoom).
+   - **Advanced view** exposes all status chips, profiles/pins, compatibility diffs, `Match Main` / `Convert Mismatched`, inline per-clip Play/Gain controls, Mixing Mode, Container, `avc3`, Fades, Naming Templates, Batch export, and Diagnostics/Logs.
 
-7. **Cost-Effective Telemetry & Real-World Production Bug Fixes:**
-   - Added `POST /api/log` serverless function capturing client IP, geo (`country`, `region`, `city`), User-Agent, detailed stage timings, and error stacks, plus an **In-App Diagnostics Modal (`Logs`)** with JSON copy/download.
-   - Filtered bot/crawler noise (`HeadlessChrome`), decoded geo headers, and added zero-dependency env-var hooks for permanent `$0/month` storage (**Upstash Redis**, **Axiom**, **Discord/Slack Error Webhook**) to bypass Vercel Hobby's ~30-minute runtime log retention limit.
-   - Fixed three real bugs uncovered in production telemetry:
-     1. `StreamTarget` writer-lock crash at 99% finalizing (`Cannot close a locked stream`).
-     2. Prevented Worker mid-job errors from re-running an entire 10-minute mix on the main thread.
-     3. Added H.264 `fullCodecString` profile matching, `normalizedTargetKey` loop prevention, and automatic `'prefer-software'` `VideoDecoder` fallback.
+7. **Privacy-Safe Diagnostics & Error-Only Vercel Sync:**
+   - Detailed client/worker logs cover probing, `export_plan_selected`, `packet_copy_clip_done` / `packet_copy_done`, `encode_clip_done` / `encode_done`, `export_finalize_done`, `batch_item_done`, `export_preflight_blocked`, fallbacks, and errors—viewable/exportable locally in the **Logs** modal (`src/ui/logsModal.ts`).
+   - File names are scrubbed (`redactForServer`), and **only `level === 'error'` entries** are uploaded to `/api/log` (enforced in both `src/telemetry.ts` and `api/log.ts`), avoiding log noise while capturing real failures with geo/IP/stack traces and optional Upstash Redis / Axiom / Webhook / GitHub Issue alerts.
 
 ---
 
 ## 2. Repository Structure
 
 ```text
-├── .github/workflows/ci.yml  # Build, typecheck, tests & audit on every PR and push to main
+├── .github/workflows/ci.yml    # Typecheck (src/api/tests), Vitest, Vite build & npm audit on PRs and main
 ├── api/
-│   ├── log.ts               # Vercel Node serverless endpoint for telemetry (sanitized GitHub issues, webhook, Upstash/Axiom)
-│   └── tsconfig.json        # Strict type-check config for the API
-├── public/                  # icon.svg, robots.txt, sitemap.xml
+│   ├── log.ts                  # Vercel Node serverless endpoint (error-only telemetry, GitHub issues, webhook, Upstash/Axiom)
+│   └── tsconfig.json           # Strict TypeScript config for api/
+├── public/                     # icon.svg, robots.txt, sitemap.xml
 ├── src/
-│   ├── main.ts              # App state, queue rendering, normalize/mix orchestration, worker lifecycle
-│   ├── mixer.ts             # Engine entry points: mixVideos() and normalizeClipToReference()
+│   ├── main.ts                 # UI state, Simple/Advanced mode, queue rendering, mix/normalize/batch orchestration
+│   ├── mixer.ts                # Core orchestration: mixVideos() and normalizeClipToReference()
+│   ├── batch.ts                # Batch job builder & case-insensitive unique filename helper
+│   ├── chapters.ts             # YouTube chapter builder from actual exported MixSegment timelines
+│   ├── gpu.ts                  # GPU adapter detection (WebGPU/WebGL) & hardware codec probing
+│   ├── probe.ts                # Lazy BlobSource header probe & duration-ranked compatibility analysis
+│   ├── profiles.ts             # Named intro/outro profiles & output naming template engine
+│   ├── session.ts              # Queue session serialization & trim/audio-gain restore clamping
+│   ├── storage.ts              # IndexedDB persistence for pinned slots & restored session entries
+│   ├── styles.css              # Light/Dark HIG tokens, trim timeline, gain slider & responsive mobile layout
+│   ├── telemetry.ts            # Local ring buffer (250 entries), filename redaction & error-only /api/log sync
+│   ├── thumbnail.ts            # Full-res rotated frame extraction (Save JPG / Save PNG via CanvasSink)
+│   ├── trimRanges.ts           # Multi-part TrimRange clamping, normalization, expansion & suggestions
+│   ├── types.ts                # Shared TypeScript types across UI, engine, and Web Worker
+│   ├── vite-env.d.ts           # File System Access API TypeScript augmentations
+│   ├── worker.ts               # Dedicated Web Worker for off-thread mix & normalize jobs
 │   ├── engine/
-│   │   ├── audio.ts         # Pure-TS PCM resampler / channel mixer and silence generator
-│   │   ├── common.ts        # Shared engine helpers: target res/fps, quality, codec matching, abort, progress
-│   │   ├── packetCopy.ts    # Lossless packet-copy concatenation
-│   │   └── reencode.ts      # WebCodecs decode → CFR pacing → encode path
-│   ├── ui/
-│   │   ├── dom.ts           # Typed element lookups and status chips
-│   │   ├── environment.ts   # Disk-stream / offline / GPU badges and session_start event
-│   │   ├── format.ts        # Duration, size, timestamp and HTML-escape helpers
-│   │   ├── icons.ts         # Inline SVG icons
-│   │   ├── installPrompt.ts # PWA install button
-│   │   ├── logsModal.ts     # Diagnostics (Logs) modal
-│   │   ├── theme.ts         # Light/dark toggle
-│   │   └── wakeLock.ts      # Screen Wake Lock during long jobs
-│   ├── gpu.ts               # GPU adapter detection (WebGPU/WebGL) & hardware codec probing
-│   ├── probe.ts             # Lazy header probing (BlobSource) & duration-ranked compatibility analysis
-│   ├── storage.ts           # IndexedDB persistence for pinned default Intro/Outro handles/files
-│   ├── styles.css           # Light/Dark design tokens & component styles
-│   ├── telemetry.ts         # Diagnostics ring buffer, /api/log sync, file-name redaction
-│   ├── types.ts             # Shared TypeScript types across main thread and worker
-│   ├── vite-env.d.ts        # File System Access API TypeScript augmentations
-│   └── worker.ts            # Dedicated Web Worker for off-thread mixing & clip normalization
-├── tests/                   # Vitest unit tests (formatting, compatibility, engine helpers, redaction, API sanitizers)
-├── index.html               # Semantic layout, SEO metadata, JSON-LD schema, inspector, & modals
-├── package.json             # Scripts: dev, build, typecheck, test, preview
-├── tsconfig.json            # Strict ES2022 bundler config for src/
-├── turbo.json               # Turborepo task cache (`build` -> `dist/**`)
-├── vercel.json              # Build/output config & `no-cache` header for `/sw.js`
-└── vite.config.ts           # Vite + VitePWA Workbox config
+│   │   ├── audio.ts            # Pure-TS PCM f32 resampler, channel mapper & silent-sample generator
+│   │   ├── common.ts           # Shared target res/fps/quality/codec matching, abort & progress helpers
+│   │   ├── fade.ts             # Linear clip boundary fade envelopes & fade-zone detection
+│   │   ├── inband.ts           # avcC/SPS parser, inbandMismatch checks, avc3 config & NAL rewriting
+│   │   ├── keyframes.ts        # Keyframe index lookup for lossless trim snap previews
+│   │   ├── loudness.ts         # ITU-R BS.1770-4 K-weighted LoudnessMeter & windowed measurement
+│   │   ├── packetCopy.ts       # Packet-copy muxer (pure copy, in-band SPS/PPS injection, audio re-encode)
+│   │   ├── preflight.ts        # Plan selection (copy/audio/reencode), preflight checks & dB gain helpers
+│   │   └── reencode.ts         # WebCodecs decode -> CFR pacing / fades / gain -> encode pipeline
+│   └── ui/
+│       ├── audioPreview.ts     # Web Audio API GainNode/AnalyserNode preview synced with trim ranges
+│       ├── dom.ts              # Typed DOM lookups & status chip updater
+│       ├── environment.ts      # Disk-stream / offline / GPU capability badges
+│       ├── format.ts           # Duration, timestamp, size, trim summary & HTML-escape helpers
+│       ├── icons.ts            # Inline SF-style SVG icons
+│       ├── installPrompt.ts    # PWA install banner/button handler
+│       ├── logsModal.ts        # In-app Diagnostics & Timing Logs modal + error-reporting switch
+│       ├── theme.ts            # Light/dark theme persistence & toggle
+│       ├── trimTimeline.ts     # Interactive trim bar, multi-part drag handles, Shift fine-drag & playhead line
+│       ├── viewMode.ts         # Simple vs Advanced UI default selection & Full Auto config resolution
+│       └── wakeLock.ts         # Screen Wake Lock acquisition/re-acquisition during jobs
+├── tests/                      # 18 Vitest suites (114 unit tests) + strict tests/tsconfig.json
+│   ├── api-log.test.ts         ├── audioPreview.test.ts   ├── batch.test.ts
+│   ├── chapters.test.ts        ├── compatibility.test.ts  ├── engine-common.test.ts
+│   ├── fade.test.ts            ├── format.test.ts         ├── helpers.ts
+│   ├── inband.test.ts          ├── loudness.test.ts       ├── preflight.test.ts
+│   ├── profiles.test.ts        ├── session.test.ts        ├── telemetry.test.ts
+│   ├── thumbnail.test.ts       ├── trimRanges.test.ts     ├── trimTimeline.test.ts
+│   └── viewMode.test.ts
+├── index.html                  # Two-mode workspace, SEO metadata, JSON-LD schema & modals
+├── package.json                # Scripts: dev, build, typecheck, test, preview
+├── tsconfig.json               # Strict ES2022 bundler config for src/
+├── turbo.json                  # Turborepo config
+├── vercel.json                 # Vercel headers (`no-cache` on `/sw.js`) & deploy config
+└── vite.config.ts              # Vite + VitePWA Workbox config
 ```
 
-> **Local Folder Note:** The repository folder on this workstation is still named `video-mixing` due to an open IDE handle during folder rename; GitHub remote (`JOEL-K-S/clipjoin.git`), `package.json` (`clipjoin`), Vercel project (`clipjoin`), and live domain (`clipjoin-video.vercel.app`) all use ClipJoin.
+> **Local Folder Note:** The repository folder on this workstation is named `video-mixing`; GitHub remote (`JOEL-K-S/clipjoin.git`), `package.json` (`clipjoin`), Vercel project (`clipjoin`), and live domain (`clipjoin-video.vercel.app`) all use ClipJoin.
 
 ---
 
@@ -99,85 +120,84 @@ ClipJoin started from a clear workflow problem: **joining an Intro, a long 2-hou
 ```mermaid
 flowchart LR
   UI["Main Thread (src/main.ts)"] -->|"BlobSource header read"| Probe["src/probe.ts"]
-  UI -->|"Pin Intro/Outro"| IDB["IndexedDB (src/storage.ts)"]
-  UI -->|"GPU & HW Codec check"| GPU["src/gpu.ts"]
+  UI -->|"Pin Intro/Outro & Session"| IDB["IndexedDB (src/storage.ts)"]
+  UI -->|"Simple/Advanced config"| View["src/ui/viewMode.ts"]
+  UI -->|"Trim line & Web Audio Gain"| Preview["trimTimeline.ts / audioPreview.ts"]
   UI -->|"start / normalize (postMessage)"| Worker["Web Worker (src/worker.ts)"]
   Worker -->|"mixVideos / normalizeClipToReference"| Mixer["src/mixer.ts"]
-  Mixer -->|"Packet Copy or WebCodecs + CFR"| Target{"Output Target"}
+  Mixer -->|"Preflight & Plan (copy/audio/reencode)"| Plan["src/engine/preflight.ts"]
+  Mixer -->|"copy / audio (+ optional avc3)"| Copy["src/engine/packetCopy.ts"]
+  Mixer -->|"reencode (CFR / fades / gain)"| Reenc["src/engine/reencode.ts"]
+  Copy & Reenc --> Target{"Output Target"}
   Target -->|"FileSystemFileHandle.createWritable()"| Disk["Direct-to-Disk StreamTarget"]
-  Target -->|"Fallback (Safari/Firefox)"| Mem["BufferTarget -> Blob Download"]
+  Target -->|"Fallback (Safari/Firefox/Mobile)"| Mem["BufferTarget -> Blob Download"]
   Worker -->|"progress / telemetry / done"| UI
-  UI -->|"Errors, timings, fallbacks"| Tel["src/telemetry.ts"]
-  Tel -->|"localStorage (offline buffer)"| Modal["Logs Modal"]
-  Tel -->|"POST JSON (online)"| API["api/log.ts (Vercel Logs / Upstash / Axiom)"]
+  UI -->|"All levels (info/warn/error)"| Modal["Local Logs Modal (src/telemetry.ts)"]
+  UI -->|"level === 'error' only (redacted)"| API["api/log.ts (Vercel / Upstash / Axiom / GitHub)"]
 ```
 
 ---
 
 ## 4. Module-by-Module Technical Guide
 
-### UI & Entry Layer
-- **[index.html](file:///c:/Users/PC/Downloads/git/video-mixing/index.html)**
-  - Defines the two-column workspace (`.sequence-panel` + `.inspector-panel`), `#pinnedBar`, `#profileBar`, `#compatBanner`, `#queueList`, `#progressBox`, `#logsModal`, `#dropOverlay`, and SEO footer cards (`.info-footer`).
-  - Contains canonical URL (`https://clipjoin-video.vercel.app/`), Open Graph/Twitter metadata, keywords, and `SoftwareApplication` JSON-LD.
-- **[src/styles.css](file:///c:/Users/PC/Downloads/git/video-mixing/src/styles.css)**
-  - Implements Light & Dark theme variables (`--bg`, `--surface`, `--surface-grouped`, `--border`, `--blue`, `--green`, `--red`, `--orange`), segmented controls, queue grid rows, inline trim drawer (`grid-column: 1 / -1`), diagnostics modal, and responsive breakpoints.
+### UI, Preview & Interface Layer
+- **[index.html](file:///c:/Users/PC/Downloads/git/video-mixing/index.html) & [src/styles.css](file:///c:/Users/PC/Downloads/git/video-mixing/src/styles.css)**
+  - Implements Light & Dark HIG tokens, `Simple | Advanced` view toggling (`body[data-ui='simple'] .adv-only`), frosted sticky bottom Merge dock on Simple mobile (`≤ 920px`), two-row responsive touch clip cards (`≤ 640px`), `32px` invisible finger hit areas on trim handles, and `16px` mobile inputs (no iOS auto-zoom).
+- **[src/ui/viewMode.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/ui/viewMode.ts)**
+  - `resolveInitialUiMode(stored, isMobileViewport)`: defaults first-time mobile visits to `'simple'` and desktop to `'advanced'`.
+  - `resolveExportConfig(uiMode, adv)`: enforces clean Full Auto settings in Simple mode without overwriting stored Advanced choices.
+- **[src/ui/trimTimeline.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/ui/trimTimeline.ts)**
+  - Interactive timeline rail per open clip drawer with kept ranges, non-overlapping drag bounds (`clampDraggedTime`), `Shift`-drag `10×` fine scaling (`scaleDragDeltaSec`), arrow-key handle nudging, amber keyframe-snap ticks (`losslessPartStarts`), hover tooltips, and live-synced `Frame at` vertical playhead line. Updates DOM directly during drag so `renderQueue()` never steals pointer capture.
+- **[src/ui/audioPreview.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/ui/audioPreview.ts)**
+  - Lazy single-active player (`createAudioPreviewController`) routing `<video>` Blob URL → `GainNode` → `AnalyserNode` (`peakExceedsClipLimit` drives `Peak!` clipping indicator). Supports real-time gain changes while dragging, timeline click-to-seek, and seamless trim-gap skipping (`initialPlayTime`, `stepTrimPlayback`).
 - **[src/main.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/main.ts)**
-  - Manages `clips` state, `showOpenFilePicker` (with `<input type="file">` fallback preserving `FileSystemFileHandle`), drag-and-drop sequence reordering, trim parsing (`HH:MM:SS` or seconds), dynamic output size estimation (`estimateOutputBytes`), Screen Wake Lock (`acquireWakeLock` / `releaseWakeLock` + `visibilitychange` re-acquire), worker lifecycle (`runMixInWorker`, `runNormalizeInWorker`), main-thread fallback (`workerStartedWork` guard to prevent re-running mid-export failures), and the Diagnostics modal (`#logsModal`).
+  - Coordinates `clips` state, queue drag-reorder (with capture-phase `pointerdown` guards so sliders/inputs/trim handles never trigger row drag), profile/pin controls, trim drawers, inline/drawer gain controls, normalize/mix/batch jobs, Screen Wake Lock, and YouTube chapter display.
 
-### Core Media Pipeline
+### Compatibility, Planning & Core Media Engine
 - **[src/types.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/types.ts)**
-  - Defines `MixMode`, `OutputContainer`, `TargetResolution`, `TargetFps`, `QualityPreset`, `DiffTag`, `ClipMetadata` (including `trimStart`, `trimEnd`, `fileHandle`, `normalizedTargetKey`), `ProfileSummary`, `CompatibilityReport`, `GpuCapabilities`, `MixProgress`, and `MixResult`.
+  - Defines `ClipMetadata` (including `trimStart`, `trimEnd`, `extraRanges`, `audioGainDb`, `audioMuted`, `normalizedTargetKey`), `CompatibilityReport` (including `canCopyVideo`, `audioMatches`, `inbandVideoOk`, `inbandReason`), `MixSegment`, and telemetry/progress types.
 - **[src/probe.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/probe.ts)**
-  - `probeVideoFile(file, id, fileHandle?)`: Opens container headers lazily via `BlobSource`, extracts codec strings (`getCodecParameterString`), dimensions, average FPS (`computePacketStats(120)`), `videoDescriptionHex` (SPS/PPS config bytes), audio rate/channels, and WebCodecs decodability flags (`canDecodeVideo`, `canDecodeAudio`).
-  - `analyzeCompatibility(clips)`: Groups clips into format profiles ranked by **longest total trimmed duration** (tie-broken by `clipCount`), selects the longest clip inside the dominant profile as `referenceIndex`, and produces `clipDiffs` (`Codec`, `SPS/PPS`, `Res`, `FPS`, `Audio`) and human-readable `reasons`. Flags FPS differences `> 1.0 fps` while tolerating `29.97` vs `30` NTSC differences.
-- **[src/mixer.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/mixer.ts)**
-  - `mixVideos(options)`: Orchestrates **Lossless Packet Copy** (`runPacketCopy`) or **WebCodecs Re-encode** (`runWebCodecsReencode`) to either `StreamTarget` (16 MB chunked disk stream) or `BufferTarget`.
-    - *Important Mediabunny quirk handled:* `StreamTarget` locks and closes `FileSystemWritableFileStream` inside `output.finalize()` / `output.cancel()`. `mixer.ts` checks `!writableStream.locked` before manually closing/aborting so it never throws `Cannot close a locked stream`.
-  - `runPacketCopy`: Reads metadata (`rotation`, `flip`, `frameRate`) from `clips[refIndex]`, seeks keyframes via `getKeyPacket(targetStartAbs, { verifyKeyPackets: true })` for trimmed starts, shifts timestamps monotonically, and pumps encoded video/audio packets concurrently.
-  - `runWebCodecsReencode`:
-    - Checks `assertClipDecodable` upfront.
-    - Selects hardware-first video codec (`selectBestVideoCodec`) and attempts matching target profile (`resolveMatchingFullCodecString`) when encoding same-family codec (e.g., matching H.264 Main vs High when WebCodecs supports it).
-    - Implements **Constant Frame Rate (CFR) pacing** onto a `1 / targetFps` grid (`cfrFps` passed to `output.addVideoTrack(..., { frameRate })`) and fills missing audio tracks with silent PCM samples (`createSilentSamples`) or resamples mismatched audio (`resampleAudioSample` in pure TypeScript `f32` interleaved PCM — required because `OfflineAudioContext` is unavailable in Web Workers and Mediabunny throws on mid-stream audio format changes).
-    - Implements automatic **software decoder fallback** (`VideoSampleSink(..., { hardwareAcceleration: 'prefer-software' })`) inline on frame 0 (`clipFramesPushed === 0`) or across full retries inside `normalizeClipToReference`.
-  - `normalizeClipToReference`: Re-encodes a single mismatched clip into a `BufferTarget` Blob matching the reference clip's dimensions, FPS, audio sample rate, and channels.
-- **[src/worker.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/worker.ts)**
-  - Handles `WorkerStartMessage` (`start`), `WorkerNormalizeMessage` (`normalize`), and `WorkerCancelMessage` (`cancel`).
-  - Opens `saveHandle.createWritable()` inside the Worker when File System Access handle transfer succeeds.
-  - Transfers output `ArrayBuffer`s cleanly (`{ transfer: [buffer] }`) on `BufferTarget` completions.
-  - Binds Worker `error` and `unhandledrejection` listeners plus `onTelemetry` forwarding back to main thread.
+  - `probeVideoFile`: extracts codec parameter strings, display dimensions, average FPS, `videoDescriptionHex`, audio settings, and decodability lazily via `BlobSource`.
+  - `analyzeCompatibility`: ranks profiles by total trimmed duration, selects dominant reference clip, detects diffs (`Codec`, `SPS/PPS`, `Res`, `FPS`, `Audio`), and sets `inbandVideoOk` / `inbandReason` via `inbandMismatch`.
+- **[src/engine/inband.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/engine/inband.ts)**
+  - Parses H.264 `avcC` and SPS (`profileIdc`, `chromaFormatIdc`, bit depths), validates in-band compatibility (`inbandMismatch`), raises `avc3` level to cover all clips (`buildInbandDescription`, `inbandCodecString`), and injects SPS/PPS before sync sample slices (`withInbandParams`) while leaving main-video delta frames zero-copy.
+- **[src/engine/preflight.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/engine/preflight.ts)**
+  - `chooseMixPlan`: selects `'copy'`, `'audio'`, or `'reencode'` across `mode`, `compat`, `inbandHeaders`, `matchLoudness`, `audioGain`, and `fadeSec`.
+  - `preflightMix` & `describeExportPlan`: generates pre-save-dialog validation messages and export badge labels/details (stripping handled `SPS/PPS` clauses from audio mismatch messages and surfacing `inbandReason` when `avc3` cannot apply).
+  - Pure gain helpers: `clipGainLinear`, `hasCustomAudioGain`, `formatGainDb` (`-24 dB` to `+12 dB`, clamped and mute-aware).
+- **[src/mixer.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/mixer.ts)**, **[src/engine/packetCopy.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/engine/packetCopy.ts)**, **[src/engine/reencode.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/engine/reencode.ts)**
+  - `mixVideos`: combines optional BS.1770 `computeLoudnessGains` with manual per-clip `clipGainLinear` multipliers, emits `export_plan_selected` & `export_finalize_done`, and handles `StreamTarget` lock checks safely.
+  - `runPacketCopy`: copies video packets (with optional `inband` headers and multi-part keyframe seeking), either copies audio packets or re-encodes audio via `AudioSampleSource` + `resampleAudioSample` (including silent-sample generation for audio-less clips), and logs `packet_copy_clip_done` / `packet_copy_done`.
+  - `runWebCodecsReencode`: handles full decode → CFR pacing / boundary fades (`fadeFactor`, `inFadeZone`) / gain scaling → hardware/software encode, inline SW decoder fallback, and logs `encode_clip_done` / `encode_done`.
 
-### Hardware, Storage & Telemetry
-- **[src/gpu.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/gpu.ts)**
-  - `detectGpuCapabilities()`: Queries WebGPU (`requestAdapter({ powerPreference: 'high-performance' })`) with WebGL (`WEBGL_debug_renderer_info`) fallback and tests `1920x1080` `VideoEncoder.isConfigSupported(..., { hardwareAcceleration: 'prefer-hardware' })` + `navigator.mediaCapabilities.encodingInfo` (`powerEfficient`) across `['avc', 'hevc', 'vp9', 'av1']`. Sets `optimusHint` on Windows machines reporting Intel/AMD iGPUs.
-  - `selectBestVideoCodec()`: Picks the first GPU-accelerated codec in preference order before falling back via Mediabunny's `getFirstEncodableVideoCodec`.
-- **[src/storage.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/storage.ts)**
-  - Manages IndexedDB database `video-mixing-storage` (`pinned_clips` store) for `'intro'` and `'outro'` slots, verifying/requesting read permissions on stored `FileSystemFileHandle`s (`queryPermission` / `requestPermission`) and enforcing a 180 MB cap on raw `File` fallback storage.
-- **[src/telemetry.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/telemetry.ts)**
-  - Binds global `window.error` & `unhandledrejection` handlers, keeps a 250-entry `localStorage` buffer (`cj-diagnostics-v1`), exports JSON diagnostics, skips server `session_start` uploads when `navigator.webdriver` is true, and posts events cleanly to `/api/log` when online.
-- **[api/log.ts](file:///c:/Users/PC/Downloads/git/video-mixing/api/log.ts)**
-  - Vercel Node runtime (`POST` + `GET`) extracting client IP, decoded geo (`x-vercel-ip-country`, `x-vercel-ip-country-region`, `x-vercel-ip-city`), filtering automated headless/bot `info` traffic, logging structured `[CLIPJOIN_LOG]` / `[CLIPJOIN_WARN]` / `[CLIPJOIN_ERROR]`, and optionally persisting/notifying via env vars (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `LOGS_ADMIN_TOKEN`, `AXIOM_TOKEN`, `AXIOM_DATASET`, `ERROR_WEBHOOK_URL`, and `GITHUB_TOKEN` / `GITHUB_REPO` for deduplicated critical-error GitHub Issues with raw IP redacted).
+### Workflow, Hardware, Storage & Telemetry
+- **[src/trimRanges.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/trimRanges.ts)**, **[src/engine/keyframes.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/engine/keyframes.ts)**, **[src/thumbnail.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/thumbnail.ts)**: Multi-part trim normalization/expansion (`id#k`), background keyframe-start lookup, and rotated JPG/PNG frame export.
+- **[src/profiles.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/profiles.ts)**, **[src/batch.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/batch.ts)**, **[src/chapters.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/chapters.ts)**, **[src/session.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/session.ts)**, **[src/storage.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/storage.ts)**: Named profiles/templates, multi-file batch mixing, YouTube chapter formatting, and IndexedDB persistence for pinned slots + restorable queues (including trims and audio gain/mute).
+- **[src/gpu.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/gpu.ts)** & **[src/worker.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/worker.ts)**: GPU hardware capability detection and off-thread worker execution + telemetry forwarding.
+- **[src/telemetry.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/telemetry.ts)** & **[api/log.ts](file:///c:/Users/PC/Downloads/git/video-mixing/api/log.ts)**: Local ring-buffer diagnostics (all levels, shown in **Logs** modal) with automatic filename redaction and **error-only (`level === 'error'`)** syncing to `/api/log` (Vercel logs, optional Upstash Redis, Axiom, webhook, and deduplicated GitHub Issues).
 
 ---
 
-## 5. Known Constraints & Engineering Guardrails
+## 5. Build, Verification & Known Constraints
 
-1. **MP4 Single-`stsd` Header Limitation (`SPS/PPS` Mismatch After Matching a Short Clip):**
-   - Verified in Mediabunny's `isobmff-muxer.js`: MP4 tracks freeze a single `decoderConfig` (`stsd`) from packet 1. Because browser `VideoEncoder` generates its own `SPS/PPS` bytes (`videoDescriptionHex`) that rarely match an arbitrary camera/OBS MP4 byte-for-byte, splicing a newly normalized Intro with an untouched 2-hour Main MP4 in packet-copy mode can corrupt playback at the cut. ClipJoin detects this (`SPS/PPS` diff) and guides users to full hardware re-encode or MKV.
-2. **Windows Dual-GPU Laptops (Optimus — Intel/AMD + NVIDIA):**
-   - Windows launches `chrome.exe` / `msedge.exe` on the integrated GPU by default. Browser JS (`powerPreference: 'high-performance'`) cannot override Windows' GPU assignment for Chromium's WebCodecs `VideoEncoder` process; users must assign **High Performance (NVIDIA)** to their browser in Windows Display → Graphics settings and fully restart the browser (`chrome://restart`).
-3. **Vercel Hobby Runtime Log Retention (~30 Minutes):**
-   - Standard `console.log`/`console.error` in `api/log.ts` only persists for ~30 minutes on Vercel Hobby. Configure Upstash Redis or Axiom environment variables in Vercel Project Settings for long-term search and retention.
-4. **TypeScript Build Scope:**
-   - `tsconfig.json` includes `src` only; verify [api/log.ts](file:///c:/Users/PC/Downloads/git/video-mixing/api/log.ts) separately when modifying server code (`npx tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck api\log.ts`), alongside `npx turbo run build`.
+1. **Commands (run from repo root):**
+   - `npm test`: runs all **18 Vitest suites (114 tests)**.
+   - `npm run typecheck`: checks `src/` (`tsc --noEmit`), `api/` (`tsc --noEmit -p api`), and `tests/` (`tsc --noEmit -p tests`).
+   - `npm run build`: runs `npm run typecheck && vite build` (this is what CI in [.github/workflows/ci.yml](file:///c:/Users/PC/Downloads/git/video-mixing/.github/workflows/ci.yml) and Vercel execute; note `npx turbo run build` rejects `devEngines.packageManager.version: ">=10"` in `package.json`, so prefer `npm run build`).
+2. **In-Band Header Player Caveat (`avc3`):**
+   - `avc3` MP4 joins play reliably in Chrome, Edge, VLC, mpv, and YouTube, whereas Safari, QuickTime, and some legacy TV players handle mid-stream SPS/PPS changes poorly; users targeting those players can uncheck `"In-band headers (avc3)"` in Advanced mode.
+3. **Browser Streaming Limits on Mobile / Firefox / Safari:**
+   - `showSaveFilePicker` (`StreamTarget`) streams directly to disk in Chromium desktop; browsers without it fall back to in-memory `BufferTarget` + Blob download (memory-bounded on very large multi-GB files).
+4. **Windows Dual-GPU Laptops (Optimus — Intel/AMD + NVIDIA):**
+   - Browser JS cannot override Windows GPU assignment for Chromium's WebCodecs process; users must assign **High Performance (NVIDIA)** to their browser in Windows Display → Graphics settings and restart the browser.
 
 ---
 
-## 6. Recommended Next Ideas & Developer Backlog
+## 6. Developer Backlog & Next Ideas
 
-- [ ] **Enable Persistent Logging Keys in Vercel:** Provision free-tier Upstash Redis (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `LOGS_ADMIN_TOKEN`) or Axiom (`AXIOM_TOKEN`, `AXIOM_DATASET`) + optional Discord/Slack `ERROR_WEBHOOK_URL` so telemetry survives beyond 30 minutes.
-- [ ] **Automated Browser E2E Suite (Playwright):** Add automated tests generating short synthetic MP4/MKV clips via FFmpeg or Mediabunny in CI, testing real Chromium Worker execution, trim offsets, IndexedDB pinned handles, and direct `WritableStream` output.
-- [ ] **Batch Export Queue / Watch Folder Workflow:** Support applying saved Intro + Outro automatically across multiple selected main videos in a sequential queue (e.g., course modules or lecture recordings).
-- [ ] **Hardware Decode / Encode Diagnostics Toggle:** Add an explicit UI toggle in Advanced Settings (`Auto HW / Force Software Decode`) for edge-case corrupted clips where users want software decoding immediately without waiting for frame-0 fallback.
+- [ ] **Split Trim Range at Playhead ("Cut Here"):** Add a one-click split button on `.trim-timeline` using `setRanges` so users can remove middle sections directly on the line instead of clicking `+ Add part`.
+- [ ] **Light Single-Frame Video Scrub Preview:** Optionally show a debounced single preview thumbnail next to `.trim-timeline` when scrubbing (with `CanvasSink` fallback for MKV/HEVC tracks).
+- [ ] **HEVC In-Band (`hev1`) Support:** Extend `src/engine/inband.ts` beyond H.264 (`avc3`) for matching-profile H.265 clips whose VPS/SPS/PPS headers differ.
+- [ ] **Automated Browser E2E Suite (Playwright):** Synthesize short MP4/MKV fixtures in CI to exercise Worker packet copy, `avc3` joins, `GainNode` UI, mobile `Simple` mode, and `WritableStream` export end-to-end.
+- [ ] **Enable Persistent Vercel Logging Env Vars:** Configure `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `LOGS_ADMIN_TOKEN`, `AXIOM_TOKEN`/`AXIOM_DATASET`, or `ERROR_WEBHOOK_URL` in Vercel for error retention beyond Hobby's ~30-minute runtime log window.
 - [ ] **Multi-Audio Track & Subtitle Preservation:** Extend `runPacketCopy` / `probeVideoFile` beyond primary video/audio tracks for multi-language MKV recordings.
-- [ ] **Cleanup Workstation Naming:** Rename local `video-mixing` folder to `clipjoin` after closing active editor tabs, and update the GitHub **About → Website** sidebar field to `https://clipjoin-video.vercel.app/`.
