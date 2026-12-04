@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "ClipJoin \u2014 Free offline, preview-free video merger & lossless intro/outro joiner powered by Mediabunny & WebCodecs, deployable on Vercel.",
+  "description": "ClipJoin — Free offline, preview-free video merger & lossless intro/outro joiner powered by Mediabunny & WebCodecs, deployable on Vercel.",
   "devEngines": {
     "runtime": {
       "name": "node",
@@ -24,6 +24,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "mediabunny": "^1.66.5"
   },
   "devDependencies": {

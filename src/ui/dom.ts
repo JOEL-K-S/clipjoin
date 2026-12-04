@@ -62,6 +62,8 @@ export const matchLoudnessInput = $<HTMLInputElement>('matchLoudnessInput');
 export const matchLoudnessHint = $<HTMLSpanElement>('matchLoudnessHint');
 export const inbandHeadersInput = $<HTMLInputElement>('inbandHeadersInput');
 export const inbandHeadersHint = $<HTMLSpanElement>('inbandHeadersHint');
+export const embedCaptionsInput = $<HTMLInputElement>('embedCaptionsInput');
+export const embedCaptionsHint = $<HTMLSpanElement>('embedCaptionsHint');
 export const batchBtn = $<HTMLButtonElement>('batchBtn');
 export const batchInput = $<HTMLInputElement>('batchInput');
 export const restoreBanner = $<HTMLDivElement>('restoreBanner');
@@ -79,6 +81,11 @@ export const chaptersBox = $<HTMLDivElement>('chaptersBox');
 export const chaptersText = $<HTMLPreElement>('chaptersText');
 export const chaptersWarn = $<HTMLDivElement>('chaptersWarn');
 export const copyChaptersBtn = $<HTMLButtonElement>('copyChaptersBtn');
+export const subtitlesBox = $<HTMLDivElement>('subtitlesBox');
+export const subtitlesTitle = $<HTMLSpanElement>('subtitlesTitle');
+export const subtitlesMeta = $<HTMLDivElement>('subtitlesMeta');
+export const downloadMergedSrtBtn = $<HTMLButtonElement>('downloadMergedSrtBtn');
+export const downloadMergedVttBtn = $<HTMLButtonElement>('downloadMergedVttBtn');
 
 export function setStatusChip(el: HTMLElement, text: string, tone: 'ok' | 'warn'): void {
   el.className = `status-chip ${tone}`;

@@ -23,6 +23,7 @@ export interface WorkerStartMessage {
   matchLoudness?: boolean;
   fadeSec?: number;
   inbandHeaders?: boolean;
+  embedCaptions?: boolean;
   saveHandle?: FileSystemFileHandle | null;
 }
 
@@ -57,6 +58,7 @@ export type WorkerOutboundMessage =
       streamedToDisk: boolean;
       segments?: MixSegment[];
       inbandHeaders?: boolean;
+      hasEmbeddedCaptions?: boolean;
       buffer?: ArrayBuffer;
       mimeType?: string;
     }
@@ -186,6 +188,7 @@ self.addEventListener(
         matchLoudness: msg.matchLoudness,
         fadeSec: msg.fadeSec,
         inbandHeaders: msg.inbandHeaders,
+        embedCaptions: msg.embedCaptions,
         writableStream,
         signal: activeController.signal,
         onTelemetry: forwardTelemetry,
@@ -206,6 +209,7 @@ self.addEventListener(
           streamedToDisk: result.streamedToDisk,
           segments: result.segments,
           inbandHeaders: result.inbandHeaders,
+          hasEmbeddedCaptions: result.hasEmbeddedCaptions,
           buffer,
           mimeType: result.blob.type,
         };
@@ -220,6 +224,7 @@ self.addEventListener(
           streamedToDisk: result.streamedToDisk,
           segments: result.segments,
           inbandHeaders: result.inbandHeaders,
+          hasEmbeddedCaptions: result.hasEmbeddedCaptions,
         };
         self.postMessage(payload);
       }

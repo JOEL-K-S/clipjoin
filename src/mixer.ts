@@ -9,6 +9,7 @@ import {
   type StreamTargetChunk,
 } from 'mediabunny';
 import { analyzeCompatibility } from './probe';
+import { hasAnyMixCaptions } from './captions';
 import {
   assertClipDecodable,
   effectiveClipDuration,
@@ -56,6 +57,8 @@ export interface MixOptions {
   fadeSec?: number;
   /** Allow in-band H.264 headers (avc3) so clips with different SPS/PPS stay lossless. */
   inbandHeaders?: boolean;
+  /** Embed clip captions as a soft WebVTT subtitle track when present (default true). */
+  embedCaptions?: boolean;
   writableStream?: FileSystemWritableFileStream | null;
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
@@ -84,6 +87,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     matchLoudness = false,
     fadeSec = 0,
     inbandHeaders = false,
+    embedCaptions = true,
     writableStream,
     signal,
     onProgress,
@@ -105,6 +109,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   let gains: number[] | undefined;
   let audioPlan: AudioReencodePlan | undefined;
   let inband = false;
+  const hasEmbeddedCaptions = embedCaptions && hasAnyMixCaptions(clips);
   const compat = analyzeCompatibility(clips);
   const refClip = clips[compat.referenceIndex] ?? clips[0];
   const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
@@ -210,6 +215,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         audioPlan,
         inband ? { container } : undefined,
         onTelemetry,
+        embedCaptions,
       );
     } else {
       segments = await runWebCodecsReencode(
@@ -227,6 +233,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         onTelemetry,
         gains,
         mode === 'copy' ? 0 : fadeSec,
+        embedCaptions,
       );
     }
 
@@ -272,6 +279,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         streamedToDisk: false,
         segments,
         inbandHeaders: inband,
+        hasEmbeddedCaptions,
       };
     }
 
@@ -283,6 +291,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
       streamedToDisk: true,
       segments,
       inbandHeaders: inband,
+      hasEmbeddedCaptions,
     };
   } catch (err) {
     try {

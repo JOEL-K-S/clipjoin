@@ -16,6 +16,7 @@ describe('viewMode', () => {
     matchLoudness: true,
     fadeSec: 1,
     inbandHeaders: false,
+    embedCaptions: false,
   };
 
   it('defaults first-time users to Simple on mobile and Advanced on desktop', () => {
@@ -41,6 +42,7 @@ describe('viewMode', () => {
       matchLoudness: false,
       fadeSec: 0,
       inbandHeaders: true,
+      embedCaptions: true,
     });
     expect(resolveExportConfig('advanced', customAdv)).toBe(customAdv);
   });

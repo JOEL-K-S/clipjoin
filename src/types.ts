@@ -7,6 +7,14 @@ export type TargetFps = 'match' | '24' | '30' | '60' | 'vfr';
 export type QualityPreset = 'compact' | 'balanced' | 'high';
 export type DiffTag = 'Codec' | 'SPS/PPS' | 'Res' | 'FPS' | 'Audio';
 
+/** A single subtitle cue stored in its source clip's timeline (seconds). */
+export interface CaptionCue {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
 /** A [start, end) part of a clip to keep, in seconds from the clip's start. */
 export interface TrimRange {
   start: number;
@@ -44,6 +52,8 @@ export interface ClipMetadata {
   audioGainDb?: number;
   /** True when the clip's audio track should be silenced during mix. */
   audioMuted?: boolean;
+  /** Editable speech captions tied to the source clip's timestamps (0..durationSec). */
+  captions?: CaptionCue[];
 }
 
 export interface ProfileSummary {
@@ -119,6 +129,8 @@ export interface MixResult {
   segments?: MixSegment[];
   /** True when the video was joined with in-band headers (avc3 / in-band SPS/PPS). */
   inbandHeaders?: boolean;
+  /** True when a soft WebVTT caption track was embedded into the container. */
+  hasEmbeddedCaptions?: boolean;
 }
 
 /** Structured telemetry emitted by the mixing engine (main thread or worker). */

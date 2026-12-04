@@ -21,6 +21,7 @@ import {
   withInbandParams,
   type InbandParams,
 } from './inband';
+import { SubtitleFeeder } from './subtitles';
 import type { ClipMetadata, MixSegment, TelemetryCallback } from '../types';
 
 /**
@@ -51,6 +52,7 @@ export async function runPacketCopy(
    */
   inband?: { container: 'mp4' | 'mkv' },
   onTelemetry?: TelemetryCallback,
+  embedCaptions = true,
 ): Promise<MixSegment[]> {
   const refClip = clips[refIndex] ?? clips[0];
   const headInput = new Input({
@@ -61,6 +63,7 @@ export async function runPacketCopy(
   let videoSource: EncodedVideoPacketSource;
   let audioSource: EncodedAudioPacketSource | null = null;
   let audioSampleSource: AudioSampleSource | null = null;
+  let subtitles: SubtitleFeeder | undefined;
   let videoDecoderConfig: VideoDecoderConfig | null = null;
   let audioDecoderConfig: AudioDecoderConfig | null = null;
 
@@ -99,6 +102,7 @@ export async function runPacketCopy(
         });
       }
     }
+    subtitles = SubtitleFeeder.createIfNeeded(output, clips, embedCaptions);
   } finally {
     headInput.dispose();
   }
@@ -161,6 +165,8 @@ export async function runPacketCopy(
       const vBaseTs = startKey ? startKey.timestamp : vFirstTs;
       const vClipStart = Math.max(clipOffset, maxVideoEnd);
       const actualStartRel = Math.max(0, vBaseTs - vFirstTs);
+      const subSegStart = vClipStart + Math.max(0, trimStart - actualStartRel);
+      await subtitles?.pushSegment(i, subSegStart, trimStart, trimEnd);
 
       const pumpVideo = async () => {
         for await (const pkt of vSink.packets(startKey ?? undefined)) {
@@ -302,6 +308,7 @@ export async function runPacketCopy(
   videoSource.close();
   audioSource?.close();
   audioSampleSource?.close();
+  await subtitles?.close();
   onTelemetry?.({
     event: 'packet_copy_done',
     timings: {

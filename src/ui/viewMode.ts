@@ -17,6 +17,7 @@ export interface AdvancedExportState {
   matchLoudness: boolean;
   fadeSec: number;
   inbandHeaders: boolean;
+  embedCaptions: boolean;
 }
 
 /** First-time visitors default to Simple on mobile viewports and Advanced on desktop. */
@@ -45,6 +46,7 @@ export function resolveExportConfig(uiMode: UiMode, adv: AdvancedExportState): A
       matchLoudness: false,
       fadeSec: 0,
       inbandHeaders: true,
+      embedCaptions: true,
     };
   }
   return adv;

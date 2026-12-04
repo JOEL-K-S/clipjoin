@@ -1,4 +1,5 @@
-import type { ClipMetadata, TrimRange } from './types';
+import { normalizeCues } from './captions';
+import type { CaptionCue, ClipMetadata, TrimRange } from './types';
 
 /** What is remembered about one queued clip. The file itself is only kept as a handle. */
 export interface SessionEntry {
@@ -11,6 +12,7 @@ export interface SessionEntry {
   extraRanges?: TrimRange[];
   audioGainDb?: number;
   audioMuted?: boolean;
+  captions?: CaptionCue[];
 }
 
 export interface SavedSession {
@@ -29,6 +31,9 @@ export function toSessionEntry(clip: ClipMetadata): SessionEntry {
     extraRanges: clip.extraRanges?.map((r) => ({ ...r })),
     ...(clip.audioGainDb ? { audioGainDb: clip.audioGainDb } : {}),
     ...(clip.audioMuted ? { audioMuted: true } : {}),
+    ...(clip.captions && clip.captions.length > 0
+      ? { captions: clip.captions.map((c) => ({ ...c })) }
+      : {}),
   };
 }
 
@@ -55,6 +60,9 @@ export function applySessionTrim(clip: ClipMetadata, entry: SessionEntry): ClipM
     extraRanges: extra.length ? extra : undefined,
     ...(entry.audioGainDb ? { audioGainDb: entry.audioGainDb } : {}),
     ...(entry.audioMuted ? { audioMuted: true } : {}),
+    ...(entry.captions && entry.captions.length > 0
+      ? { captions: normalizeCues(entry.captions, d) }
+      : {}),
   };
 }
 

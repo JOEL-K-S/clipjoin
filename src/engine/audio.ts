@@ -90,3 +90,63 @@ export function* createSilentSamples(
     offset += curDur;
   }
 }
+
+/**
+ * Downmix and linearly resample a decoded AudioSample (or time slice within it)
+ * to a mono `Float32Array` at `targetSampleRate` (e.g. 16000 Hz for Whisper ASR).
+ */
+export function extractMonoFloat32(
+  sample: AudioSample,
+  targetSampleRate: number,
+  trimStartSec = 0,
+  trimEndSec = Infinity,
+): Float32Array {
+  const srcRate = sample.sampleRate;
+  const srcChannels = sample.numberOfChannels;
+  const srcFrames = sample.numberOfFrames;
+  if (srcFrames <= 0 || srcRate <= 0) return new Float32Array(0);
+
+  const sampleStart = sample.timestamp;
+  const sampleDur = sample.duration > 0 ? sample.duration : srcFrames / srcRate;
+  const sampleEnd = sampleStart + sampleDur;
+
+  const clipStart = Math.max(sampleStart, trimStartSec);
+  const clipEnd = Math.min(sampleEnd, trimEndSec);
+  if (clipEnd <= clipStart) return new Float32Array(0);
+
+  const startFrame = Math.min(srcFrames, Math.max(0, Math.floor((clipStart - sampleStart) * srcRate)));
+  const endFrame = Math.min(srcFrames, Math.max(startFrame, Math.ceil((clipEnd - sampleStart) * srcRate)));
+  const keepFrames = endFrame - startFrame;
+  if (keepFrames <= 0) return new Float32Array(0);
+
+  const srcBytes = sample.allocationSize({ planeIndex: 0, format: 'f32' });
+  const srcBuffer = new Float32Array(srcBytes / 4);
+  sample.copyTo(srcBuffer, { planeIndex: 0, format: 'f32' });
+
+  const dstFrames = Math.max(1, Math.round((keepFrames / srcRate) * targetSampleRate));
+  const dst = new Float32Array(dstFrames);
+  const ratio = keepFrames / dstFrames;
+
+  for (let i = 0; i < dstFrames; i++) {
+    const pos = startFrame + i * ratio;
+    const idx0 = Math.min(endFrame - 1, Math.floor(pos));
+    const idx1 = Math.min(endFrame - 1, idx0 + 1);
+    const frac = pos - idx0;
+
+    let s0 = 0;
+    let s1 = 0;
+    if (srcChannels === 1) {
+      s0 = srcBuffer[idx0];
+      s1 = srcBuffer[idx1];
+    } else {
+      for (let sc = 0; sc < srcChannels; sc++) {
+        s0 += srcBuffer[idx0 * srcChannels + sc];
+        s1 += srcBuffer[idx1 * srcChannels + sc];
+      }
+      s0 /= srcChannels;
+      s1 /= srcChannels;
+    }
+    dst[i] = s0 + (s1 - s0) * frac;
+  }
+  return dst;
+}

@@ -297,6 +297,14 @@
       </div>
 
       <div class="control-group adv-only">
+        <label class="check-row" for="embedCaptionsInput">
+          <input id="embedCaptionsInput" type="checkbox" checked />
+          <span>Embed captions track (WebVTT)</span>
+        </label>
+        <span id="embedCaptionsHint" class="name-template-help">Includes soft closed captions in the exported MP4/MKV without re-encoding video or audio.</span>
+      </div>
+
+      <div class="control-group adv-only">
         <span class="control-label">Fade between clips</span>
         <div class="segmented" id="fadeSegmented" role="radiogroup" aria-label="Fade between clips">
           <button type="button" class="seg-btn is-active" data-value="0" aria-checked="true">Off</button>
@@ -391,6 +399,16 @@
           </div>
           <pre id="chaptersText" class="chapters-text"></pre>
           <div id="chaptersWarn" class="chapters-warn"></div>
+        </div>
+        <div id="subtitlesBox" class="chapters-box" style="display: none;">
+          <div class="chapters-head">
+            <span id="subtitlesTitle" class="chapters-title">Merged Subtitles</span>
+            <div class="subtitles-actions">
+              <button id="downloadMergedSrtBtn" class="btn-ghost chapters-copy" type="button">Download .srt</button>
+              <button id="downloadMergedVttBtn" class="btn-ghost chapters-copy" type="button">Download .vtt</button>
+            </div>
+          </div>
+          <div id="subtitlesMeta" class="chapters-warn"></div>
         </div>
         <div class="progress-actions">
           <button id="cancelBtn" class="btn-secondary danger-text" type="button"

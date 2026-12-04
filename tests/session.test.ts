@@ -44,6 +44,23 @@ describe('session entries', () => {
     expect(restored.audioMuted).toBe(true);
   });
 
+  it('keeps captions across save/restore and clamps cues to clip duration', () => {
+    const clip = makeClip({
+      name: 'talk.mp4',
+      durationSec: 40,
+      captions: [
+        { id: 'c1', startSec: 1, endSec: 5, text: 'Hello everyone' },
+        { id: 'c2', startSec: 25, endSec: 32, text: 'Late cue' },
+      ],
+      file: fakeFile('talk.mp4', 500_000),
+    });
+    const entry = toSessionEntry(clip);
+    expect(entry.captions).toHaveLength(2);
+    const restored = applySessionTrim(makeClip({ durationSec: 20 }), entry);
+    expect(restored.captions).toHaveLength(1);
+    expect(restored.captions![0]).toMatchObject({ id: 'c1', startSec: 1, endSec: 5, text: 'Hello everyone' });
+  });
+
   it('clamps trims to a clip that got shorter and drops parts past its end', () => {
     const entry = {
       name: 'a',

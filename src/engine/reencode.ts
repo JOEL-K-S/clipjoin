@@ -14,6 +14,7 @@ import {
 import { selectBestVideoCodec } from '../gpu';
 import { createSilentSamples, resampleAudioSample } from './audio';
 import { fadeFactor, inFadeZone } from './fade';
+import { SubtitleFeeder } from './subtitles';
 import {
   assertClipDecodable,
   effectiveClipDuration,
@@ -52,6 +53,7 @@ export async function runWebCodecsReencode(
   gains?: number[],
   /** Fade to black/silence at both ends of every clip, in seconds (0 = off). */
   fadeSec = 0,
+  embedCaptions = true,
 ): Promise<MixSegment[]> {
   clips.forEach(assertClipDecodable);
 
@@ -130,6 +132,7 @@ export async function runWebCodecsReencode(
     });
     output.addAudioTrack(audioSource);
   }
+  const subtitles = SubtitleFeeder.createIfNeeded(output, clips, embedCaptions);
 
   await output.start();
 
@@ -174,6 +177,8 @@ export async function runWebCodecsReencode(
       const rangeStart = hasStartTrim ? vStartAbs : undefined;
       const rangeEnd = hasEndTrim ? vEndAbs : undefined;
       const vClipStart = Math.max(clipOffset, maxVideoEnd);
+      const subSegStart = cfrFps ? Math.max(cfrFrameIdx, Math.round(clipOffset * cfrFps)) / cfrFps : vClipStart;
+      await subtitles?.pushSegment(i, subSegStart, trimStart, trimEnd);
 
       let clipFramesPushed = 0;
 
@@ -419,6 +424,7 @@ export async function runWebCodecsReencode(
 
   videoSource.close();
   audioSource?.close();
+  await subtitles?.close();
   onTelemetry?.({
     event: 'encode_done',
     timings: {

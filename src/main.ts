@@ -1,5 +1,14 @@
 import './styles.css';
 import { buildChapters, formatYouTubeChapters, youTubeChapterWarnings } from './chapters';
+import {
+  DEFAULT_CAPTION_MODEL,
+  formatSrt,
+  formatVtt,
+  hasAnyMixCaptions,
+  remapCaptionsForMix,
+} from './captions';
+import { generateClipCaptions, unloadCaptionWorker } from './captionClient';
+import { mountCaptionEditor, triggerTextDownload, type CaptionJobState, type MountedCaptionEditor } from './ui/captionEditor';
 import { losslessPartStarts } from './engine/keyframes';
 import {
   applySessionTrim,
@@ -104,6 +113,11 @@ import {
   chaptersText,
   chaptersWarn,
   copyChaptersBtn,
+  subtitlesBox,
+  subtitlesTitle,
+  subtitlesMeta,
+  downloadMergedSrtBtn,
+  downloadMergedVttBtn,
   batchBtn,
   batchInput,
   fadeHint,
@@ -117,6 +131,8 @@ import {
   matchLoudnessInput,
   inbandHeadersHint,
   inbandHeadersInput,
+  embedCaptionsHint,
+  embedCaptionsInput,
   planBadge,
   planDetail,
   planLabel,
@@ -209,6 +225,7 @@ function activeExportConfig(): AdvancedExportState {
     matchLoudness: matchLoudnessInput.checked && selectedMode !== 'copy',
     fadeSec: selectedMode === 'copy' ? 0 : selectedFade,
     inbandHeaders: inbandHeadersInput.checked,
+    embedCaptions: embedCaptionsInput.checked,
   });
 }
 
@@ -239,8 +256,86 @@ function applyUiMode(mode: UiMode, persist = false): void {
 
 const openTrimIds = new Set<string>();
 const openTimelines = new Map<string, TrimTimelineHandle>();
+const openCaptionEditors = new Map<string, MountedCaptionEditor>();
 const clipRowEls = new Map<string, HTMLElement>();
 let pinnedSummary: { intro: string | null; outro: string | null } = { intro: null, outro: null };
+
+const CAPTION_MODEL_KEY = 'cj-caption-model';
+let selectedCaptionModel = DEFAULT_CAPTION_MODEL;
+try {
+  const savedModel = localStorage.getItem(CAPTION_MODEL_KEY);
+  if (savedModel) selectedCaptionModel = savedModel;
+} catch {
+  // storage unavailable
+}
+let activeCaptionJob: CaptionJobState | null = null;
+let captionAbort: AbortController | null = null;
+const captionErrors = new Map<string, string>();
+let lastMergedCaptionsBase = 'captions';
+let lastMergedCaptionsCues: ReturnType<typeof remapCaptionsForMix> = [];
+
+function cancelCaptionJob(disposeWorker = false): void {
+  activeCaptionJob = null;
+  captionAbort?.abort();
+  captionAbort = null;
+  if (disposeWorker) unloadCaptionWorker();
+}
+
+function patchInlineCaptionProgress(clipId: string, percent: number, stage: string): void {
+  const rowEl = clipRowEls.get(clipId);
+  if (!rowEl) return;
+  const metaSpans = rowEl.querySelectorAll<HTMLSpanElement>('.captions-progress-meta span');
+  if (metaSpans.length >= 2) {
+    metaSpans[0].textContent = stage;
+    metaSpans[1].textContent = `${Math.max(0, Math.min(100, Math.round(percent)))}%`;
+  }
+  const fillEl = rowEl.querySelector<HTMLDivElement>('.captions-progress .progress-fill');
+  if (fillEl) {
+    fillEl.style.width = `${Math.max(2, Math.min(100, percent))}%`;
+  }
+}
+
+async function startCaptionGeneration(clip: ClipMetadata): Promise<void> {
+  if (isBusy || activeCaptionJob) return;
+  openTrimIds.add(clip.id);
+  captionErrors.delete(clip.id);
+  captionAbort = new AbortController();
+  activeCaptionJob = { clipId: clip.id, percent: 2, stage: 'Preparing audio track…' };
+  renderQueue();
+
+  try {
+    const res = await generateClipCaptions(clip, {
+      modelId: selectedCaptionModel,
+      signal: captionAbort.signal,
+      onProgress: (p) => {
+        if (!activeCaptionJob || activeCaptionJob.clipId !== clip.id) return;
+        activeCaptionJob = { clipId: clip.id, percent: p.percent, stage: p.stage, backend: p.backend };
+        patchInlineCaptionProgress(clip.id, p.percent, p.stage);
+      },
+    });
+    clip.captions = res.cues;
+    activeCaptionJob = null;
+    captionAbort = null;
+    void logEvent({
+      event: 'caption_generate_done',
+      timings: { elapsedSec: Number(res.elapsedSec.toFixed(2)), cueCount: res.cues.length },
+      context: { modelId: res.modelId, backend: res.backend, trimmed: isClipTrimmed(clip) },
+    });
+    recomputeAndRender();
+  } catch (err) {
+    activeCaptionJob = null;
+    captionAbort = null;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      void logEvent({ event: 'caption_generate_cancelled', level: 'warn' });
+      renderQueue();
+      return;
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    captionErrors.set(clip.id, message);
+    void logError('caption_generate_error', err, 'captionWorker', { modelId: selectedCaptionModel });
+    renderQueue();
+  }
+}
 
 function syncPlaybackUI(ps: PlaybackState): void {
   clipRowEls.forEach((rowEl, clipId) => {
@@ -270,6 +365,7 @@ const audioPreview = createAudioPreviewController({
   onTimeUpdate: (clipId, timeSec) => {
     frameTimes.set(clipId, timeSec);
     openTimelines.get(clipId)?.setFrameTime(timeSec);
+    openCaptionEditors.get(clipId)?.highlightTime(timeSec);
     const rowEl = clipRowEls.get(clipId);
     const frameInput = rowEl?.querySelector<HTMLInputElement>('.trim-frame-input');
     if (frameInput && document.activeElement !== frameInput) {
@@ -704,6 +800,43 @@ function showChapters(segments: MixSegment[]): void {
   chaptersBox.style.display = 'flex';
 }
 
+function showMergedSubtitles(
+  segments: MixSegment[],
+  exportFileName: string,
+  embedded: boolean,
+): void {
+  const merged = remapCaptionsForMix(clips, segments);
+  lastMergedCaptionsCues = merged;
+  lastMergedCaptionsBase = exportFileName.replace(/\.[^.]+$/, '') || 'captions';
+  if (merged.length === 0) {
+    subtitlesBox.style.display = 'none';
+    return;
+  }
+  subtitlesTitle.textContent = `Merged Subtitles · ${merged.length} cue${merged.length === 1 ? '' : 's'}`;
+  subtitlesMeta.textContent = embedded
+    ? 'Embedded as a soft WebVTT CC track inside the video file.'
+    : 'Caption track embedding was off in Export settings; download .srt or .vtt sidecar above.';
+  subtitlesBox.style.display = 'flex';
+}
+
+downloadMergedSrtBtn.addEventListener('click', () => {
+  if (lastMergedCaptionsCues.length === 0) return;
+  triggerTextDownload(
+    `${lastMergedCaptionsBase}.srt`,
+    formatSrt(lastMergedCaptionsCues),
+    'application/x-subrip;charset=utf-8',
+  );
+});
+
+downloadMergedVttBtn.addEventListener('click', () => {
+  if (lastMergedCaptionsCues.length === 0) return;
+  triggerTextDownload(
+    `${lastMergedCaptionsBase}.vtt`,
+    formatVtt(lastMergedCaptionsCues),
+    'text/vtt;charset=utf-8',
+  );
+});
+
 function recomputeAndRender(): void {
   compat = clips.length > 0 ? analyzeCompatibility(clips) : null;
   updateModeDescription();
@@ -726,6 +859,10 @@ function removeClip(index: number): void {
   const removed = clips[index];
   if (removed) {
     openTrimIds.delete(removed.id);
+    captionErrors.delete(removed.id);
+    if (activeCaptionJob?.clipId === removed.id) {
+      captionAbort?.abort();
+    }
     if (audioPreview.getState().clipId === removed.id) audioPreview.stop();
   }
   clips = clips.filter((_, i) => i !== index);
@@ -1086,6 +1223,7 @@ function renderQueue(): void {
 
   queueList.innerHTML = '';
   openTimelines.clear();
+  openCaptionEditors.clear();
   clipRowEls.clear();
   clips.forEach((c, i) => {
     const row = document.createElement('div');
@@ -1093,7 +1231,7 @@ function renderQueue(): void {
     clipRowEls.set(c.id, row);
     row.draggable = !isBusy;
 
-    const interactiveSel = 'input, button, .clip-gain-row, .trim-drawer, .trim-timeline';
+    const interactiveSel = 'input, select, textarea, button, .clip-gain-row, .trim-drawer, .trim-timeline';
     const restoreDraggable = () => {
       row.draggable = !isBusy;
     };
@@ -1208,6 +1346,10 @@ function renderQueue(): void {
     if (hasGain) {
       tags += `<span class="tag tag-intro">${formatGainDb(gainDb, isMuted)}</span>`;
     }
+    const cueCount = c.captions?.length ?? 0;
+    if (cueCount > 0) {
+      tags += `<button type="button" class="tag tag-cc clip-cc-badge" title="View or edit ${cueCount} captions">CC · ${cueCount}</button>`;
+    }
 
     const cfgMode = activeExportConfig().mode;
     const gainRowHtml = c.hasAudio
@@ -1296,7 +1438,7 @@ function renderQueue(): void {
       <div class="row-controls">
         ${currentUiMode === 'advanced' ? matchButtonHtml : ''}
         ${currentUiMode === 'advanced' ? pinButtonHtml : ''}
-        <button type="button" class="row-icon-btn trim-btn ${trimActive ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim &amp; clip options" aria-label="Trim and clip options">${ICONS.scissors}</button>
+        <button type="button" class="row-icon-btn trim-btn ${trimActive ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim, audio &amp; captions" aria-label="Trim, audio and captions">${ICONS.scissors}</button>
         <button type="button" class="row-icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move up" aria-label="Move up">${ICONS.up}</button>
         <button type="button" class="row-icon-btn down-btn" ${i === clips.length - 1 || isBusy ? 'disabled' : ''} title="Move down" aria-label="Move down">${ICONS.down}</button>
         <button type="button" class="row-icon-btn remove rm-btn" ${isBusy ? 'disabled' : ''} title="Remove" aria-label="Remove">${ICONS.close}</button>
@@ -1323,7 +1465,7 @@ function renderQueue(): void {
 
     if (showInlineGain) bindGainRow(row);
 
-    row.querySelector('.trim-btn')?.addEventListener('click', () => {
+    const toggleTrimDrawer = () => {
       if (isBusy) return;
       if (openTrimIds.has(c.id)) {
         openTrimIds.delete(c.id);
@@ -1331,7 +1473,9 @@ function renderQueue(): void {
         openTrimIds.add(c.id);
       }
       renderQueue();
-    });
+    };
+    row.querySelector('.trim-btn')?.addEventListener('click', toggleTrimDrawer);
+    row.querySelector('.clip-cc-badge')?.addEventListener('click', toggleTrimDrawer);
 
     row.querySelector('.up-btn')?.addEventListener('click', () => moveClip(i, -1));
     row.querySelector('.down-btn')?.addEventListener('click', () => moveClip(i, 1));
@@ -1518,6 +1662,44 @@ function renderQueue(): void {
         recomputeAndRender();
       });
 
+      const captionEditor = mountCaptionEditor(drawer, c, {
+        isBusy,
+        activeJob: activeCaptionJob,
+        errorForClip: captionErrors.get(c.id) ?? null,
+        selectedModelId: selectedCaptionModel,
+        onModelChange: (modelId) => {
+          selectedCaptionModel = modelId;
+          try {
+            localStorage.setItem(CAPTION_MODEL_KEY, modelId);
+          } catch {
+            // storage unavailable
+          }
+        },
+        onGenerate: (targetClip) => {
+          void startCaptionGeneration(targetClip);
+        },
+        onCancelGenerate: () => {
+          captionAbort?.abort();
+        },
+        onRefresh: () => {
+          recomputeAndRender();
+        },
+        onInlineChange: () => {
+          onQueueChanged();
+          updateEmbedCaptionsControl();
+        },
+        onSeek: (targetClip, timeSec) => {
+          const clamped = clampFrameTime(targetClip, timeSec);
+          frameTimes.set(targetClip.id, clamped);
+          timeline.setFrameTime(clamped);
+          frameInput.value = fmtTimestampInput(clamped);
+          audioPreview.seek(targetClip.id, clamped);
+          openCaptionEditors.get(targetClip.id)?.highlightTime(clamped);
+        },
+        getCursorSec: () => frameTimes.get(c.id) ?? ranges[0].start,
+      });
+      openCaptionEditors.set(c.id, captionEditor);
+
       row.appendChild(drawer);
     }
 
@@ -1578,6 +1760,29 @@ function updateInbandControl(): void {
   inbandHeadersHint.textContent = `Keeps the video lossless when a re-encoded intro or outro differs from the main video only in its codec headers (${name}). Plays in Chrome, VLC, mpv and YouTube, but Safari, QuickTime and some TV players may not play it.`;
 }
 
+const EMBED_CAPTIONS_KEY = 'cj-embed-captions';
+try {
+  embedCaptionsInput.checked = localStorage.getItem(EMBED_CAPTIONS_KEY) !== '0';
+} catch {
+  embedCaptionsInput.checked = true;
+}
+
+embedCaptionsInput.addEventListener('change', () => {
+  try {
+    localStorage.setItem(EMBED_CAPTIONS_KEY, embedCaptionsInput.checked ? '1' : '0');
+  } catch {
+    // not remembered
+  }
+});
+
+function updateEmbedCaptionsControl(): void {
+  embedCaptionsInput.disabled = isBusy;
+  const hasCaps = hasAnyMixCaptions(clips);
+  embedCaptionsHint.textContent = hasCaps
+    ? 'Includes soft WebVTT closed captions in the exported MP4/MKV without re-encoding video or audio.'
+    : 'Add or auto-generate captions inside any clip’s Trim drawer to embed a soft WebVTT subtitle track.';
+}
+
 function planOptions(): PlanOptions {
   const cfg = activeExportConfig();
   return {
@@ -1620,6 +1825,7 @@ fadeSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
 function updateMatchLoudnessControl(): void {
   updateFadeControl();
   updateInbandControl();
+  updateEmbedCaptionsControl();
   const lossless = selectedMode === 'copy';
   matchLoudnessInput.disabled = lossless || isBusy;
   matchLoudnessInput.closest('.check-row')?.classList.toggle('is-disabled', lossless);
@@ -1708,7 +1914,10 @@ fileInput.addEventListener('change', async () => {
 
 clearBtn.addEventListener('click', () => {
   if (isBusy) return;
+  cancelCaptionJob(true);
+  captionErrors.clear();
   audioPreview.stop();
+  subtitlesBox.style.display = 'none';
   clips = [];
   compat = null;
   openTrimIds.clear();
@@ -1796,6 +2005,7 @@ function runMixInWorker(
   blob?: Blob;
   segments?: MixSegment[];
   inbandHeaders?: boolean;
+  hasEmbeddedCaptions?: boolean;
 }> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
@@ -1822,6 +2032,7 @@ function runMixInWorker(
           blob,
           segments: msg.segments,
           inbandHeaders: msg.inbandHeaders,
+          hasEmbeddedCaptions: msg.hasEmbeddedCaptions,
         });
       } else if (msg.type === 'cancelled') {
         reject(new DOMException('Cancelled', 'AbortError'));
@@ -1847,6 +2058,7 @@ function runMixInWorker(
       matchLoudness: cfg.matchLoudness,
       fadeSec: cfg.fadeSec,
       inbandHeaders: cfg.inbandHeaders,
+      embedCaptions: cfg.embedCaptions,
       saveHandle,
     };
 
@@ -1917,6 +2129,7 @@ mixBtn.addEventListener('click', async () => {
   const jobStart = performance.now();
   const totalInputDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
   lastTrackedProgress = null;
+  cancelCaptionJob(true);
   audioPreview.stop();
   isBusy = true;
   renderQueue();
@@ -1924,6 +2137,8 @@ mixBtn.addEventListener('click', async () => {
 
   progressBox.classList.add('active');
   jobStatusLabel.textContent = 'Mixing…';
+  chaptersBox.style.display = 'none';
+  subtitlesBox.style.display = 'none';
   jobError.style.display = 'none';
   downloadFallbackBtn.style.display = 'none';
   cancelBtn.style.display = 'inline-flex';
@@ -1965,13 +2180,23 @@ mixBtn.addEventListener('click', async () => {
     let blob: Blob | undefined;
     let segments: MixSegment[] | undefined;
     let inbandHeaders: boolean | undefined;
+    let hasEmbeddedCaptions: boolean | undefined;
 
     try {
       const workerResult = await runMixInWorker(saveHandle, suggestedFileName, () => {
         workerStartedWork = true;
       });
-      ({ usedMode, fileName, bytesWritten, elapsedSec, streamedToDisk, blob, segments, inbandHeaders } =
-        workerResult);
+      ({
+        usedMode,
+        fileName,
+        bytesWritten,
+        elapsedSec,
+        streamedToDisk,
+        blob,
+        segments,
+        inbandHeaders,
+        hasEmbeddedCaptions,
+      } = workerResult);
     } catch (workerErr) {
       if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
         throw workerErr;
@@ -2001,6 +2226,7 @@ mixBtn.addEventListener('click', async () => {
         matchLoudness: cfg.matchLoudness,
         fadeSec: cfg.fadeSec,
         inbandHeaders: cfg.inbandHeaders,
+        embedCaptions: cfg.embedCaptions,
         writableStream,
         signal: activeAbort.signal,
         onTelemetry: handleMixerTelemetry,
@@ -2014,10 +2240,12 @@ mixBtn.addEventListener('click', async () => {
       blob = result.blob;
       segments = result.segments;
       inbandHeaders = result.inbandHeaders;
+      hasEmbeddedCaptions = result.hasEmbeddedCaptions;
     }
 
     finishSuccessUI(usedMode, fileName, blob, inbandHeaders);
     showChapters(segments ?? []);
+    showMergedSubtitles(segments ?? [], fileName, Boolean(hasEmbeddedCaptions));
     void logEvent({
       event: 'mix_done',
       timings: {
@@ -2327,12 +2555,14 @@ async function runBatch(files: File[]): Promise<void> {
   }
 
   const jobStart = performance.now();
+  cancelCaptionJob(true);
   audioPreview.stop();
   isBusy = true;
   renderQueue();
   await acquireWakeLock();
   progressBox.classList.add('active');
   chaptersBox.style.display = 'none';
+  subtitlesBox.style.display = 'none';
   jobError.style.display = 'none';
   downloadFallbackBtn.style.display = 'none';
   cancelBtn.style.display = 'inline-flex';
