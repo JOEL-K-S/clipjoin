@@ -821,7 +821,11 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
           container: selectedContainer,
         },
       });
-      if (onlySpsDiffs) {
+      if (compat.inbandVideoOk && compat.audioMatches) {
+        jobStageLabel.textContent = inbandActive()
+          ? `Resolution, FPS, and audio now match. Lossless ${selectedContainer === 'mkv' ? 'in-band header' : 'avc3'} export is ready.`
+          : 'Resolution, FPS, and audio now match. Turn on "In-band headers (avc3)" for lossless export, or use Auto/Re-encode.';
+      } else if (onlySpsDiffs) {
         jobStageLabel.textContent =
           'Resolution, FPS, and audio now match, but MP4 SPS/PPS headers still differ from the original encoder. Use Auto/Re-encode or MKV for export.';
       }
@@ -901,6 +905,20 @@ function renderQueue(): void {
   } else if (compat?.canPacketCopy) {
     compatBanner.className = 'callout ok';
     compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All ${clips.length} clips match ${escapeHtml(compat.referenceName)}.</strong> Instant lossless packet copy is ready with zero re-encoding.</div>`;
+  } else if (compat && !compat.canCopyVideo && inbandActive() && compat.inbandVideoOk && compat.audioMatches) {
+    const via = selectedContainer === 'mkv' ? 'in-band headers' : 'avc3';
+    compatBanner.className = 'callout ok';
+    compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>Lossless ${via} copy is ready for all ${clips.length} clips.</strong> Codec headers (SPS/PPS) differ from <em>${escapeHtml(compat.referenceName)}</em>, so each clip keeps its own headers with zero video re-encoding.</div>`;
+  } else if (compat && (compat.canCopyVideo || (inbandActive() && compat.inbandVideoOk)) && !compat.audioMatches) {
+    const details = compat.reasons.map((r) => `• ${escapeHtml(r)}`).join('<br>');
+    const viaNote = !compat.canCopyVideo ? ` (${selectedContainer === 'mkv' ? 'in-band headers' : 'avc3'})` : '';
+    compatBanner.className = 'callout warn';
+    compatBanner.innerHTML = `${ICONS.warn}<div class="callout-body"><strong>Video stays lossless${viaNote}</strong>, while audio differs from <em>${escapeHtml(compat.referenceName)}</em>:<br>${details}<br>Use <strong>Auto</strong> to copy the video losslessly and re-encode only the audio, or convert mismatched short clips for pure Lossless mode.</div>`;
+  } else if (compat && !inbandActive() && compat.inbandVideoOk) {
+    const matchingCount = clips.length - compat.mismatchedIndices.length;
+    const details = compat.reasons.map((r) => `• ${escapeHtml(r)}`).join('<br>');
+    compatBanner.className = 'callout warn';
+    compatBanner.innerHTML = `${ICONS.warn}<div class="callout-body"><strong>${matchingCount} of ${clips.length} clips match dominant profile</strong> (<em>${escapeHtml(compat.referenceName)}</em>):<br>${details}<br>Turn on <strong>In-band headers (avc3)</strong> to keep the video lossless, or export with hardware WebCodecs re-encoding.</div>`;
   } else if (compat) {
     const matchingCount = clips.length - compat.mismatchedIndices.length;
     const details = compat.reasons.map((r) => `• ${escapeHtml(r)}`).join('<br>');
@@ -982,8 +1000,14 @@ function renderQueue(): void {
     if (isAlreadyNormalized && mismatched.has(i)) {
       tags += '<span class="tag tag-intro">Normalized</span>';
     } else if (mismatched.has(i)) {
+      const clipInbandOk = Boolean(inbandActive() && refClip && !inbandMismatch(refClip, c));
+      const inbandTag = selectedContainer === 'mkv' ? 'in-band' : 'avc3';
       for (const d of diffs) {
-        tags += `<span class="tag tag-diff">${d}</span>`;
+        if (clipInbandOk && d === 'SPS/PPS') {
+          tags += `<span class="tag tag-intro" title="Copied losslessly with in-band headers">SPS/PPS · ${inbandTag}</span>`;
+        } else {
+          tags += `<span class="tag tag-diff">${d}</span>`;
+        }
       }
     }
 
@@ -1237,12 +1261,15 @@ function fadeActive(): number {
 
 const INBAND_KEY = 'cj-inband-headers';
 try {
-  inbandHeadersInput.checked = localStorage.getItem(INBAND_KEY) === '1';
+  inbandHeadersInput.checked = localStorage.getItem(INBAND_KEY) !== '0';
 } catch {
-  // default off: plain avc1 plays everywhere
+  inbandHeadersInput.checked = true;
 }
 
-/** In-band headers (avc3) only change packet-copied exports; off by default. */
+/**
+ * In-band headers (avc3) only activate when H.264 clips differ solely in SPS/PPS or level;
+ * matching clips always emit standard avc1. Enabled by default unless the user opts out.
+ */
 function inbandActive(): boolean {
   return inbandHeadersInput.checked;
 }

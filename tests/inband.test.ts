@@ -171,14 +171,34 @@ describe('in-band compatibility', () => {
   });
 
   it('re-encodes only the audio when that differs too', () => {
-    const clips = [intro({ sampleRate: 44100 }), main()];
+    const clips = [intro({ videoCodecString: 'avc1.64001f', sampleRate: 44100 }), main()];
     const compat = analyzeCompatibility(clips);
+    expect(compat.reasons[0]).toMatch(/SPS\/PPS/);
     expect(chooseMixPlan('auto', compat, { inbandHeaders: true })).toBe('audio');
     expect(usesInbandHeaders('auto', compat, { inbandHeaders: true })).toBe(true);
-    expect(preflightMix(clips, 'copy', compat, { inbandHeaders: true })).toMatch(/can't re-encode the audio/);
+    const copyErr = preflightMix(clips, 'copy', compat, { inbandHeaders: true });
+    expect(copyErr).toMatch(/can't re-encode the audio/);
+    expect(copyErr).not.toMatch(/SPS\/PPS/);
+    const copyPlan = describeExportPlan('copy', compat, { inbandHeaders: true });
+    expect(copyPlan.label).toBe('Lossless not possible');
+    expect(copyPlan.detail).toMatch(/Audio differs/);
+    expect(copyPlan.detail).not.toMatch(/SPS\/PPS/);
+    expect(describeExportPlan('copy', compat, { inbandHeaders: false }).detail).toMatch(
+      /turn on "In-band headers \(avc3\)"/i,
+    );
     expect(describeExportPlan('auto', compat, { inbandHeaders: true }).label).toBe(
       'Lossless video (needs avc3), audio re-encoded',
     );
+  });
+
+  it('surfaces why in-band headers could not bridge SPS/PPS when disabled by mismatch', () => {
+    const compat = analyzeCompatibility([
+      intro({ videoDescriptionHex: HI10_AVCC }),
+      main(),
+    ]);
+    const plan = describeExportPlan('copy', compat, { inbandHeaders: true });
+    expect(plan.label).toBe('Lossless not possible');
+    expect(plan.detail).toMatch(/in-band headers unavailable: .*profile differs/);
   });
 
   it('labels the badge and points to the option when it would help', () => {

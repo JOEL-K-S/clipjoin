@@ -67,9 +67,16 @@ export function preflightMix(
   if (mode === 'copy' && !compat.canPacketCopy && !inbandCopy) {
     // Packet copy writes every clip into one track with the reference clip's codec
     // headers; mismatched clips produce a file that plays back corrupted.
-    const reasons = compat.reasons.slice(0, 3).join('; ');
     if (opts.inbandHeaders && compat.inbandVideoOk && !compat.audioMatches) {
-      return `Lossless mode can't re-encode the audio, and it differs: ${reasons}. Switch to Auto to copy the video and re-encode only the audio.`;
+      const audioSummary = stripVideoHeaderParts(firstReason(compat, 'Audio'));
+      return `Lossless mode can't re-encode the audio, and it differs (${audioSummary}). Switch to Auto to copy the video (${inbandName(opts.container)}) and re-encode only the audio.`;
+    }
+    const reasons = compat.reasons.slice(0, 3).join('; ');
+    if (!opts.inbandHeaders && compat.inbandVideoOk) {
+      const action = compat.audioMatches
+        ? 'Turn on "In-band headers (avc3)" to keep the video lossless, or switch to Auto or Re-encode.'
+        : 'Switch to Auto and turn on "In-band headers (avc3)" to keep the video lossless, or remove the mismatched clips.';
+      return `Lossless mode needs every clip to match ${compat.referenceName}. ${reasons}. ${action}`;
     }
     return `Lossless mode needs every clip to match ${compat.referenceName}. ${reasons}. Switch to Auto or Re-encode, or remove the mismatched clips.`;
   }
@@ -160,14 +167,40 @@ export function describeExportPlan(
       inband,
     };
   }
+  if (mode === 'copy' && opts.inbandHeaders && compat.inbandVideoOk && !compat.audioMatches) {
+    return {
+      kind: 'reencode',
+      label: 'Lossless not possible',
+      detail: `Audio differs: ${stripVideoHeaderParts(firstReason(compat, 'Audio'))}. Switch to Auto to copy the video (${via}) and re-encode only the audio.`,
+    };
+  }
   const hint =
-    !opts.inbandHeaders && compat.inbandVideoOk && (mode === 'auto' || compat.audioMatches)
-      ? `. Turn on "In-band headers (avc3)" to keep the video lossless.`
-      : '';
+    !opts.inbandHeaders && compat.inbandVideoOk
+      ? mode === 'copy' && !compat.audioMatches
+        ? `. Switch to Auto and turn on "In-band headers (avc3)" to keep the video lossless.`
+        : `. Turn on "In-band headers (avc3)" to keep the video lossless.`
+      : opts.inbandHeaders && !compat.inbandVideoOk && compat.inbandReason && hasCodecOrHeaderDiff(compat)
+        ? ` (in-band headers unavailable: ${compat.inbandReason})`
+        : '';
   if (mode === 'copy') {
     return { kind: 'reencode', label: 'Lossless not possible', detail: firstReason(compat) + hint };
   }
   return { kind: 'reencode', label: 'Full re-encode needed', detail: firstReason(compat) + hint };
+}
+
+function hasCodecOrHeaderDiff(compat: CompatibilityReport): boolean {
+  return compat.mismatchedIndices.some((idx) =>
+    (compat.clipDiffs[idx] ?? []).some((tag) => tag === 'SPS/PPS' || tag === 'Codec'),
+  );
+}
+
+/** Drop video header diffs already bridged by in-band headers so audio errors don't blame SPS/PPS. */
+function stripVideoHeaderParts(reason: string): string {
+  return reason
+    .replace(/\bcodec parameter headers \(SPS\/PPS\) differ,\s*/g, '')
+    .replace(/\bvideo profile \([^)]+\),\s*/g, '')
+    .replace(/,\s*codec parameter headers \(SPS\/PPS\) differ\b/g, '')
+    .replace(/,\s*video profile \([^)]+\)/g, '');
 }
 
 function firstReason(compat: CompatibilityReport, tag?: 'Audio'): string {
