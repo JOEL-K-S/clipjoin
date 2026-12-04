@@ -214,6 +214,7 @@ function activeExportConfig(): AdvancedExportState {
 
 function applyUiMode(mode: UiMode, persist = false): void {
   currentUiMode = mode;
+  document.documentElement.dataset.ui = mode;
   document.body.dataset.ui = mode;
   uiModeSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((btn) => {
     const on = btn.dataset.value === mode;
@@ -2550,3 +2551,6 @@ updateEnvironmentBadges((gpu) => {
 applyUiMode(currentUiMode);
 void refreshPinnedBar();
 void offerRestore();
+requestAnimationFrame(() => {
+  delete document.documentElement.dataset.boot;
+});
