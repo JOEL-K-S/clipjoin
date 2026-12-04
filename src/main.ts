@@ -11,6 +11,7 @@ import {
 } from './session';
 import { grabFrame, thumbnailFileName, type ThumbnailFormat } from './thumbnail';
 import { buildBatchJobs, summarizeBatch, uniqueFileName, type BatchOutcome } from './batch';
+import { inbandMismatch } from './engine/inband';
 import { chooseMixPlan, describeExportPlan, preflightMix, type PlanOptions } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
@@ -103,6 +104,8 @@ import {
   restoreText,
   matchLoudnessHint,
   matchLoudnessInput,
+  inbandHeadersHint,
+  inbandHeadersInput,
   planBadge,
   planDetail,
   planLabel,
@@ -635,6 +638,16 @@ function renderProfileBar(): void {
     const clip = clips[idx];
     if (clip && clip.normalizedTargetKey === refNormKey) return false;
     const diffs = compat?.clipDiffs[idx] ?? [];
+    // With in-band headers, a different SPS/PPS or H.264 level no longer needs converting.
+    if (
+      inbandActive() &&
+      refClip &&
+      clip &&
+      diffs.every((d) => d === 'SPS/PPS' || d === 'Codec' || d === 'Audio') &&
+      !inbandMismatch(refClip, clip)
+    ) {
+      return false;
+    }
     return diffs.some((d) => d !== 'SPS/PPS');
   });
 
@@ -1222,8 +1235,43 @@ function fadeActive(): number {
   return selectedMode === 'copy' ? 0 : selectedFade;
 }
 
+const INBAND_KEY = 'cj-inband-headers';
+try {
+  inbandHeadersInput.checked = localStorage.getItem(INBAND_KEY) === '1';
+} catch {
+  // default off: plain avc1 plays everywhere
+}
+
+/** In-band headers (avc3) only change packet-copied exports; off by default. */
+function inbandActive(): boolean {
+  return inbandHeadersInput.checked;
+}
+
+inbandHeadersInput.addEventListener('change', () => {
+  try {
+    localStorage.setItem(INBAND_KEY, inbandHeadersInput.checked ? '1' : '0');
+  } catch {
+    // not remembered
+  }
+  snapCache.clear();
+  updateModeDescription();
+  renderQueue();
+  updateEstimateUI();
+});
+
+function updateInbandControl(): void {
+  inbandHeadersInput.disabled = isBusy;
+  const name = selectedContainer === 'mkv' ? 'MKV with in-band SPS/PPS' : 'MP4 with avc3';
+  inbandHeadersHint.textContent = `Keeps the video lossless when a re-encoded intro or outro differs from the main video only in its codec headers (${name}). Plays in Chrome, VLC, mpv and YouTube, but Safari, QuickTime and some TV players may not play it.`;
+}
+
 function planOptions(): PlanOptions {
-  return { matchLoudness: matchLoudnessActive(), fadeSec: fadeActive() };
+  return {
+    matchLoudness: matchLoudnessActive(),
+    fadeSec: fadeActive(),
+    inbandHeaders: inbandActive(),
+    container: selectedContainer,
+  };
 }
 
 function updateFadeControl(): void {
@@ -1256,6 +1304,7 @@ fadeSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
 
 function updateMatchLoudnessControl(): void {
   updateFadeControl();
+  updateInbandControl();
   const lossless = selectedMode === 'copy';
   matchLoudnessInput.disabled = lossless || isBusy;
   matchLoudnessInput.closest('.check-row')?.classList.toggle('is-disabled', lossless);
@@ -1397,13 +1446,14 @@ function updateProgressUI(p: MixProgress): void {
   jobEtaLabel.textContent = p.etaSec !== null ? fmtDuration(p.etaSec) : '--';
 }
 
-function finishSuccessUI(usedMode: UsedMode, fileName: string, blob?: Blob): void {
+function finishSuccessUI(usedMode: UsedMode, fileName: string, blob?: Blob, inband = false): void {
   cancelBtn.style.display = 'none';
+  const via = inband ? (selectedContainer === 'mkv' ? ' (in-band headers)' : ' (avc3)') : '';
   jobStatusLabel.textContent = `Completed · ${
     usedMode === 'copy'
-      ? 'Lossless'
+      ? `Lossless${via}`
       : usedMode === 'audio'
-        ? 'Lossless video, audio re-encoded'
+        ? `Lossless video${via}, audio re-encoded`
         : 'Re-encoded'
   }`;
 
@@ -1429,6 +1479,7 @@ function runMixInWorker(
   streamedToDisk: boolean;
   blob?: Blob;
   segments?: MixSegment[];
+  inbandHeaders?: boolean;
 }> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
@@ -1454,6 +1505,7 @@ function runMixInWorker(
           streamedToDisk: msg.streamedToDisk,
           blob,
           segments: msg.segments,
+          inbandHeaders: msg.inbandHeaders,
         });
       } else if (msg.type === 'cancelled') {
         reject(new DOMException('Cancelled', 'AbortError'));
@@ -1477,6 +1529,7 @@ function runMixInWorker(
       suggestedFileName,
       matchLoudness: matchLoudnessActive(),
       fadeSec: fadeActive(),
+      inbandHeaders: inbandActive(),
       saveHandle,
     };
 
@@ -1572,12 +1625,14 @@ mixBtn.addEventListener('click', async () => {
     let workerStartedWork = false;
     let blob: Blob | undefined;
     let segments: MixSegment[] | undefined;
+    let inbandHeaders: boolean | undefined;
 
     try {
       const workerResult = await runMixInWorker(saveHandle, suggestedFileName, () => {
         workerStartedWork = true;
       });
-      ({ usedMode, fileName, bytesWritten, elapsedSec, streamedToDisk, blob, segments } = workerResult);
+      ({ usedMode, fileName, bytesWritten, elapsedSec, streamedToDisk, blob, segments, inbandHeaders } =
+        workerResult);
     } catch (workerErr) {
       if (workerErr instanceof DOMException && workerErr.name === 'AbortError') {
         throw workerErr;
@@ -1606,6 +1661,7 @@ mixBtn.addEventListener('click', async () => {
         suggestedFileName,
         matchLoudness: matchLoudnessActive(),
         fadeSec: fadeActive(),
+        inbandHeaders: inbandActive(),
         writableStream,
         signal: activeAbort.signal,
         onTelemetry: handleMixerTelemetry,
@@ -1618,9 +1674,10 @@ mixBtn.addEventListener('click', async () => {
       streamedToDisk = result.streamedToDisk;
       blob = result.blob;
       segments = result.segments;
+      inbandHeaders = result.inbandHeaders;
     }
 
-    finishSuccessUI(usedMode, fileName, blob);
+    finishSuccessUI(usedMode, fileName, blob, inbandHeaders);
     showChapters(segments ?? []);
     void logEvent({
       event: 'mix_done',
@@ -2104,6 +2161,8 @@ setupSegmented<MixMode>(modeSegmented, (val) => {
 setupSegmented<OutputContainer>(containerSegmented, (val) => {
   selectedContainer = val;
   updateNamePreview();
+  updateModeDescription();
+  updatePlanBadge();
 });
 setupSegmented<TargetResolution>(resSegmented, (val) => {
   selectedResolution = val;

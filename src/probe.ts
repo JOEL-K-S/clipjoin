@@ -1,4 +1,5 @@
 import { ALL_FORMATS, BlobSource, Input } from 'mediabunny';
+import { inbandMismatch } from './engine/inband';
 import { keptDuration } from './trimRanges';
 import type { ClipMetadata, CompatibilityReport, DiffTag, ProfileSummary } from './types';
 
@@ -147,6 +148,9 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
     return {
       canPacketCopy: false,
       canCopyVideo: false,
+      audioMatches: false,
+      inbandVideoOk: false,
+      inbandReason: null,
       referenceIndex: 0,
       referenceName: '',
       mismatchedIndices: [],
@@ -206,6 +210,9 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
     return {
       canPacketCopy: true,
       canCopyVideo: true,
+      audioMatches: true,
+      inbandVideoOk: true,
+      inbandReason: null,
       referenceIndex: 0,
       referenceName: ref.name,
       mismatchedIndices: [],
@@ -275,9 +282,23 @@ export function analyzeCompatibility(clips: ClipMetadata[]): CompatibilityReport
     }
   }
 
+  // Video differences that in-band H.264 headers can bridge (different SPS/PPS or level).
+  let inbandReason: string | null = null;
+  for (const i of mismatchedIndices) {
+    if (clipDiffs[i].every((tag) => tag === 'Audio')) continue;
+    const why = inbandMismatch(ref, clips[i]);
+    if (why) {
+      inbandReason = `${clips[i].name}: ${why}`;
+      break;
+    }
+  }
+
   return {
     canPacketCopy: mismatchedIndices.length === 0,
     canCopyVideo: mismatchedIndices.every((i) => clipDiffs[i].every((tag) => tag === 'Audio')),
+    audioMatches: mismatchedIndices.every((i) => !clipDiffs[i].includes('Audio')),
+    inbandVideoOk: inbandReason === null,
+    inbandReason,
     referenceIndex: refIdx,
     referenceName: ref.name,
     mismatchedIndices,

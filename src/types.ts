@@ -56,6 +56,15 @@ export interface CompatibilityReport {
   canPacketCopy: boolean;
   /** True when every difference is audio-only, so video can still be packet-copied. */
   canCopyVideo: boolean;
+  /** True when no clip's audio differs from the reference. */
+  audioMatches: boolean;
+  /**
+   * True when every video difference can be bridged by in-band H.264 headers
+   * (avc3 in MP4, in-band SPS/PPS in MKV): only the SPS/PPS or level differ.
+   */
+  inbandVideoOk: boolean;
+  /** Why in-band headers can't help, when `inbandVideoOk` is false. */
+  inbandReason: string | null;
   referenceIndex: number;
   referenceName: string;
   mismatchedIndices: number[];
@@ -104,6 +113,8 @@ export interface MixResult {
   streamedToDisk: boolean;
   /** Actual output start/end of each input segment (after keyframe snapping). */
   segments?: MixSegment[];
+  /** True when the video was joined with in-band headers (avc3 / in-band SPS/PPS). */
+  inbandHeaders?: boolean;
 }
 
 /** Structured telemetry emitted by the mixing engine (main thread or worker). */

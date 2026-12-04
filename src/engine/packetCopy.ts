@@ -13,6 +13,14 @@ import {
 } from 'mediabunny';
 import { createSilentSamples, resampleAudioSample } from './audio';
 import { effectiveClipDuration, throwIfAborted, wrapStageError } from './common';
+import {
+  buildInbandDescription,
+  inbandCodecString,
+  inbandParamsFromDescription,
+  maxClipLevel,
+  withInbandParams,
+  type InbandParams,
+} from './inband';
 import type { ClipMetadata, MixSegment } from '../types';
 
 /**
@@ -37,6 +45,11 @@ export async function runPacketCopy(
   signal: AbortSignal | undefined,
   report: (pct: number, stage: string, processedSec: number) => void,
   audioPlan?: AudioReencodePlan,
+  /**
+   * Join clips whose SPS/PPS differ: every sync sample carries its clip's own SPS/PPS,
+   * and MP4 output uses the 'avc3' sample entry. Off = classic avc1 with one header.
+   */
+  inband?: { container: 'mp4' | 'mkv' },
 ): Promise<MixSegment[]> {
   const refClip = clips[refIndex] ?? clips[0];
   const headInput = new Input({
@@ -57,6 +70,9 @@ export async function runPacketCopy(
     if (!vCodec) throw new Error(`Unsupported video codec in ${refClip.name}`);
 
     videoDecoderConfig = await vTrack.getDecoderConfig();
+    if (inband && videoDecoderConfig) {
+      videoDecoderConfig = await inbandDecoderConfig(clips, videoDecoderConfig, inband.container);
+    }
     const rotation = await vTrack.getRotation();
     const flip = await vTrack.getFlip();
 
@@ -117,6 +133,14 @@ export async function runPacketCopy(
       if (!vTrack) throw new Error(`Missing video track in ${clip.name}`);
 
       const vSink = new EncodedPacketSink(vTrack);
+      let inbandParams: InbandParams | null = null;
+      if (inband) {
+        try {
+          inbandParams = inbandParamsFromDescription((await vTrack.getDecoderConfig())?.description);
+        } catch (err) {
+          throw wrapStageError('In-band headers', clip, err);
+        }
+      }
       const vFirstTs = await vTrack.getFirstTimestamp();
       const targetStartAbs = vFirstTs + trimStart;
       const targetEndAbs = vFirstTs + trimEnd;
@@ -141,6 +165,7 @@ export async function runPacketCopy(
           const cloned = pkt.clone({
             timestamp: shiftedTs,
             sequenceNumber: videoSeq++,
+            ...(inbandParams ? { data: withInbandParams(pkt.data, inbandParams, pkt.type === 'key') } : {}),
           });
           const meta =
             !sentVideoMeta && videoDecoderConfig ? { decoderConfig: videoDecoderConfig } : undefined;
@@ -248,4 +273,32 @@ export async function runPacketCopy(
   audioSource?.close();
   audioSampleSource?.close();
   return segments;
+}
+
+/**
+ * Output header for an in-band join: the first clip's avcC (so players that read only
+ * the header start correctly), 4-byte NAL lengths, the highest level of all clips and,
+ * for MP4, an 'avc3' sample entry so players expect parameter sets in the samples.
+ */
+async function inbandDecoderConfig(
+  clips: ClipMetadata[],
+  refConfig: VideoDecoderConfig,
+  container: 'mp4' | 'mkv',
+): Promise<VideoDecoderConfig> {
+  const first = new Input({ formats: ALL_FORMATS, source: new BlobSource(clips[0].file) });
+  try {
+    const track = await first.getPrimaryVideoTrack();
+    const firstConfig = track ? await track.getDecoderConfig() : null;
+    if (!firstConfig?.description) {
+      throw new Error(`Missing H.264 decoder configuration in ${clips[0].name}`);
+    }
+    const level = maxClipLevel(clips);
+    return {
+      ...refConfig,
+      codec: inbandCodecString(refConfig.codec, level, container === 'mp4' ? 'avc3' : 'avc1'),
+      description: buildInbandDescription(firstConfig.description, level),
+    };
+  } finally {
+    first.dispose();
+  }
 }

@@ -22,6 +22,7 @@ export interface WorkerStartMessage {
   suggestedFileName: string;
   matchLoudness?: boolean;
   fadeSec?: number;
+  inbandHeaders?: boolean;
   saveHandle?: FileSystemFileHandle | null;
 }
 
@@ -55,6 +56,7 @@ export type WorkerOutboundMessage =
       elapsedSec: number;
       streamedToDisk: boolean;
       segments?: MixSegment[];
+      inbandHeaders?: boolean;
       buffer?: ArrayBuffer;
       mimeType?: string;
     }
@@ -183,6 +185,7 @@ self.addEventListener(
         suggestedFileName: msg.suggestedFileName,
         matchLoudness: msg.matchLoudness,
         fadeSec: msg.fadeSec,
+        inbandHeaders: msg.inbandHeaders,
         writableStream,
         signal: activeController.signal,
         onTelemetry: forwardTelemetry,
@@ -202,6 +205,7 @@ self.addEventListener(
           elapsedSec: result.elapsedSec,
           streamedToDisk: result.streamedToDisk,
           segments: result.segments,
+          inbandHeaders: result.inbandHeaders,
           buffer,
           mimeType: result.blob.type,
         };
@@ -215,6 +219,7 @@ self.addEventListener(
           elapsedSec: result.elapsedSec,
           streamedToDisk: result.streamedToDisk,
           segments: result.segments,
+          inbandHeaders: result.inbandHeaders,
         };
         self.postMessage(payload);
       }

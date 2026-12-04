@@ -7,6 +7,32 @@ export interface PlanOptions {
   matchLoudness?: boolean;
   /** Fade length in seconds at every join; 0 or undefined = off (needs a full re-encode). */
   fadeSec?: number;
+  /**
+   * Allow in-band H.264 headers (avc3 in MP4, in-band SPS/PPS in MKV), so clips whose
+   * video differs only in SPS/PPS can still be copied without re-encoding.
+   */
+  inbandHeaders?: boolean;
+  /** Output container; only changes badge wording. */
+  container?: 'mp4' | 'mkv';
+}
+
+/** True when the video can be packet-copied, with in-band headers if allowed. */
+function videoCopyable(compat: CompatibilityReport, opts: PlanOptions): boolean {
+  return compat.canCopyVideo || (Boolean(opts.inbandHeaders) && compat.inbandVideoOk);
+}
+
+/**
+ * True when the export will copy the video with in-band headers: the clips' SPS/PPS
+ * differ, the option is on and the plan copies video.
+ */
+export function usesInbandHeaders(
+  mode: MixMode,
+  compat: CompatibilityReport,
+  opts: PlanOptions = {},
+): boolean {
+  if (compat.canCopyVideo || !opts.inbandHeaders || !compat.inbandVideoOk) return false;
+  const plan = chooseMixPlan(mode, compat, opts);
+  return plan === 'audio' || (plan === 'copy' && compat.audioMatches);
 }
 
 /**
@@ -16,12 +42,13 @@ export interface PlanOptions {
  *   differs, or when loudness matching is on and the video matches.
  * - 'reencode': everything re-encoded.
  * Lossless mode always means 'copy'; loudness matching and fades are ignored there.
+ * With `inbandHeaders`, video that differs only in SPS/PPS counts as copyable.
  */
 export function chooseMixPlan(mode: MixMode, compat: CompatibilityReport, opts: PlanOptions = {}): UsedMode {
   if (mode === 'copy') return 'copy';
   if (mode === 'reencode' || (opts.fadeSec ?? 0) > 0) return 'reencode';
-  if (compat.canPacketCopy) return opts.matchLoudness ? 'audio' : 'copy';
-  return compat.canCopyVideo ? 'audio' : 'reencode';
+  if (!videoCopyable(compat, opts)) return 'reencode';
+  return compat.audioMatches && !opts.matchLoudness ? 'copy' : 'audio';
 }
 
 /**
@@ -36,10 +63,14 @@ export function preflightMix(
 ): string | null {
   if (clips.length < 2) return 'Please add at least 2 videos to mix.';
 
-  if (mode === 'copy' && !compat.canPacketCopy) {
+  const inbandCopy = Boolean(opts.inbandHeaders) && compat.inbandVideoOk && compat.audioMatches;
+  if (mode === 'copy' && !compat.canPacketCopy && !inbandCopy) {
     // Packet copy writes every clip into one track with the reference clip's codec
     // headers; mismatched clips produce a file that plays back corrupted.
     const reasons = compat.reasons.slice(0, 3).join('; ');
+    if (opts.inbandHeaders && compat.inbandVideoOk && !compat.audioMatches) {
+      return `Lossless mode can't re-encode the audio, and it differs: ${reasons}. Switch to Auto to copy the video and re-encode only the audio.`;
+    }
     return `Lossless mode needs every clip to match ${compat.referenceName}. ${reasons}. Switch to Auto or Re-encode, or remove the mismatched clips.`;
   }
 
@@ -66,6 +97,13 @@ export interface ExportPlan {
   kind: 'lossless' | 'audio' | 'reencode';
   label: string;
   detail: string;
+  /** The video is joined with in-band headers (avc3 / in-band SPS/PPS). */
+  inband?: boolean;
+}
+
+/** Badge wording for the in-band header container: avc3 in MP4, plain in-band SPS/PPS in MKV. */
+function inbandName(container: 'mp4' | 'mkv' | undefined): string {
+  return container === 'mkv' ? 'in-band headers' : 'avc3';
 }
 
 /** What the export will do, in one line, for the badge above the Mix button. */
@@ -94,13 +132,17 @@ export function describeExportPlan(
       detail: `Fades need every frame re-encoded. ${extras}`,
     };
   }
+  const inband = usesInbandHeaders(mode, compat, opts);
+  const via = inbandName(opts.container);
+  const inbandNote = `Each clip keeps its own codec headers (${via}). Safari, QuickTime and some TV players can't play this.`;
   if (mode !== 'copy' && chooseMixPlan(mode, compat, opts) === 'audio') {
     return {
       kind: 'audio',
-      label: 'Lossless video, audio re-encoded',
-      detail: compat.canPacketCopy
-        ? 'Video is copied as-is. Audio is re-encoded to match levels.'
-        : `Video is copied as-is. Only the audio differs: ${firstReason(compat)}`,
+      label: inband ? `Lossless video (needs ${via}), audio re-encoded` : 'Lossless video, audio re-encoded',
+      detail: compat.audioMatches
+        ? `Video is copied as-is. Audio is re-encoded to match levels.${inband ? ` ${inbandNote}` : ''}`
+        : `Video is copied as-is${inband ? ` (${via})` : ''}. The audio differs: ${firstReason(compat, 'Audio')}`,
+      inband,
     };
   }
   if (compat.canPacketCopy) {
@@ -110,14 +152,31 @@ export function describeExportPlan(
       detail: 'All clips match, so packets are copied as-is.',
     };
   }
-  if (mode === 'copy') {
-    return { kind: 'reencode', label: 'Lossless not possible', detail: firstReason(compat) };
+  if (inband) {
+    return {
+      kind: 'lossless',
+      label: `Lossless (needs ${via})`,
+      detail: `Packets are copied as-is. ${inbandNote}`,
+      inband,
+    };
   }
-  return { kind: 'reencode', label: 'Full re-encode needed', detail: firstReason(compat) };
+  const hint =
+    !opts.inbandHeaders && compat.inbandVideoOk && (mode === 'auto' || compat.audioMatches)
+      ? `. Turn on "In-band headers (avc3)" to keep the video lossless.`
+      : '';
+  if (mode === 'copy') {
+    return { kind: 'reencode', label: 'Lossless not possible', detail: firstReason(compat) + hint };
+  }
+  return { kind: 'reencode', label: 'Full re-encode needed', detail: firstReason(compat) + hint };
 }
 
-function firstReason(compat: CompatibilityReport): string {
-  const reason = compat.reasons[0] ?? 'Clips use different formats.';
-  const more = compat.reasons.length > 1 ? ` (+${compat.reasons.length - 1} more)` : '';
+function firstReason(compat: CompatibilityReport, tag?: 'Audio'): string {
+  const reasons = tag
+    ? compat.mismatchedIndices
+        .map((idx, k) => (compat.clipDiffs[idx]?.includes(tag) ? compat.reasons[k] : null))
+        .filter((r): r is string => Boolean(r))
+    : compat.reasons;
+  const reason = reasons[0] ?? compat.reasons[0] ?? 'Clips use different formats.';
+  const more = reasons.length > 1 ? ` (+${reasons.length - 1} more)` : '';
   return `${reason.replace(/^#\d+\s*/, '')}${more}`;
 }
