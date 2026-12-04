@@ -18,7 +18,7 @@ import {
 } from './engine/common';
 import { gainToTarget, measureClipLoudness } from './engine/loudness';
 import { runPacketCopy, type AudioReencodePlan } from './engine/packetCopy';
-import { chooseMixPlan, preflightMix } from './engine/preflight';
+import { chooseMixPlan, preflightMix, usesInbandHeaders } from './engine/preflight';
 import { runWebCodecsReencode } from './engine/reencode';
 import type {
   ClipMetadata,
@@ -48,6 +48,8 @@ export interface MixOptions {
   matchLoudness?: boolean;
   /** Fade to black and silence at every join, in seconds (0 = off). Forces a re-encode. */
   fadeSec?: number;
+  /** Allow in-band H.264 headers (avc3) so clips with different SPS/PPS stay lossless. */
+  inbandHeaders?: boolean;
   writableStream?: FileSystemWritableFileStream | null;
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
@@ -75,6 +77,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     suggestedFileName,
     matchLoudness = false,
     fadeSec = 0,
+    inbandHeaders = false,
     writableStream,
     signal,
     onProgress,
@@ -95,13 +98,16 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   let useMode: UsedMode;
   let gains: number[] | undefined;
   let audioPlan: AudioReencodePlan | undefined;
+  let inband = false;
   const compat = analyzeCompatibility(clips);
   const refClip = clips[compat.referenceIndex] ?? clips[0];
   const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
   try {
-    const preflightError = preflightMix(clips, mode, compat, { matchLoudness, fadeSec });
+    const planOpts = { matchLoudness, fadeSec, inbandHeaders };
+    const preflightError = preflightMix(clips, mode, compat, planOpts);
     if (preflightError) throw new Error(preflightError);
-    useMode = chooseMixPlan(mode, compat, { matchLoudness, fadeSec });
+    useMode = chooseMixPlan(mode, compat, planOpts);
+    inband = usesInbandHeaders(mode, compat, planOpts);
 
     emitProgress('preparing', 0, 'Initializing output container…', 0);
 
@@ -157,6 +163,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
           audioCodec: refClip?.audioCodecString ?? refClip?.audioCodec ?? null,
           container,
           audioReencode: audioPlan ? audioPlan.codec : null,
+          inbandHeaders: inband,
         },
       });
       segments = await runPacketCopy(
@@ -167,6 +174,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         signal,
         (pct, stage, processedSec) => emitProgress('copying', pct, stage, processedSec),
         audioPlan,
+        inband ? { container } : undefined,
       );
     } else {
       segments = await runWebCodecsReencode(
@@ -211,6 +219,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         blob,
         streamedToDisk: false,
         segments,
+        inbandHeaders: inband,
       };
     }
 
@@ -221,6 +230,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
       elapsedSec,
       streamedToDisk: true,
       segments,
+      inbandHeaders: inband,
     };
   } catch (err) {
     try {
