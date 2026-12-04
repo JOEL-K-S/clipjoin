@@ -142,10 +142,14 @@ export async function runWebCodecsReencode(
   let maxAudioEnd = 0;
   let cfrFrameIdx = 0;
   let lastReportTs = 0;
+  const encodeStartMs = performance.now();
+  let totalFramesEncoded = 0;
 
   const segments: MixSegment[] = [];
   for (let i = 0; i < clips.length; i++) {
     throwIfAborted(signal);
+    const clipStartMs = performance.now();
+    let usedSwFallback = false;
     const clip = clips[i];
     const segmentStart = clipOffset;
     const trimStart = Math.max(0, clip.trimStart || 0);
@@ -296,6 +300,7 @@ export async function runWebCodecsReencode(
               },
             });
             try {
+              usedSwFallback = true;
               await pumpVideoWithAccel('prefer-software');
               return;
             } catch (swErr) {
@@ -384,6 +389,27 @@ export async function runWebCodecsReencode(
       };
 
       await Promise.all([pumpVideo(), pumpAudio()]);
+      totalFramesEncoded += clipFramesPushed;
+      const clipElapsedMs = Math.round(performance.now() - clipStartMs);
+      onTelemetry?.({
+        event: 'encode_clip_done',
+        timings: {
+          elapsedMs: clipElapsedMs,
+          framesEncoded: clipFramesPushed,
+          fpsOut: clipElapsedMs > 0 ? Number(((clipFramesPushed * 1000) / clipElapsedMs).toFixed(1)) : null,
+          durationSec: Number(clipEffDur.toFixed(2)),
+        },
+        context: {
+          clipIndex: i,
+          clipCount: clips.length,
+          clipName: clip.name,
+          videoCodec,
+          audioCodec,
+          decoder: usedSwFallback ? 'prefer-software' : decoderAccel,
+          gain: Number((gains?.[i] ?? 1).toFixed(3)),
+          fadeSec,
+        },
+      });
       clipOffset = Math.max(maxVideoEnd, maxAudioEnd, clipOffset + clipEffDur);
       segments.push({ clipId: clip.id, startSec: segmentStart, endSec: clipOffset });
     } finally {
@@ -393,5 +419,25 @@ export async function runWebCodecsReencode(
 
   videoSource.close();
   audioSource?.close();
+  onTelemetry?.({
+    event: 'encode_done',
+    timings: {
+      elapsedMs: Math.round(performance.now() - encodeStartMs),
+      totalFramesEncoded,
+      clipCount: clips.length,
+      segmentCount: segments.length,
+    },
+    context: {
+      videoCodec,
+      fullCodecString: fullCodecString ?? null,
+      audioCodec,
+      preferHardware,
+      width,
+      height,
+      cfrFps: cfrFps ?? 'vfr',
+      quality: qualityPreset,
+      container,
+    },
+  });
   return segments;
 }

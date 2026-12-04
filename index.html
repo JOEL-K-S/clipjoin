@@ -57,45 +57,52 @@
         <img class="app-icon" src="/icon.svg" alt="" width="28" height="28" />
         <div class="brand-copy">
           <h1>ClipJoin</h1>
-          <span class="brand-sub">Local · Preview-Free</span>
+          <span class="brand-sub adv-only">Local · Preview-Free</span>
         </div>
       </div>
 
-      <div class="status-cluster">
-        <span id="gpuBadge" class="status-chip">
-          <span class="status-dot"></span>
-          <span class="status-text">GPU…</span>
-        </span>
-        <span id="streamBadge" class="status-chip">
-          <span class="status-dot"></span>
-          <span class="status-text">Checking…</span>
-        </span>
-        <span id="netBadge" class="status-chip ok">
-          <span class="status-dot"></span>
-          <span class="status-text">Online</span>
-        </span>
-        <button id="logsBtn" class="chip-btn chip-neutral" type="button" title="View diagnostics, timings, IP & error logs">
-          <span>Logs</span>
-          <span id="logsErrCount" class="logs-err-pill" style="display: none;">0</span>
-        </button>
-        <button id="installAppBtn" class="chip-btn" style="display: none;" title="Install as an offline desktop app">
-          <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
-            <path
-              d="M10 3v9.5m0 0-3.5-3.5M10 12.5l3.5-3.5M4.5 14.5v1a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-1" />
-          </svg>
-          <span>Install</span>
-        </button>
-        <button id="themeToggleBtn" class="icon-circle-btn" type="button" aria-label="Toggle appearance"
-          title="Toggle Light / Dark appearance">
-          <svg class="sf sun-icon" viewBox="0 0 20 20" aria-hidden="true">
-            <circle cx="10" cy="10" r="3.5" />
-            <path
-              d="M10 2.5v1.6M10 15.9v1.6M2.5 10h1.6M15.9 10h1.6M4.7 4.7l1.1 1.1M14.2 14.2l1.1 1.1M15.3 4.7l-1.1 1.1M5.8 14.2l-1.1 1.1" />
-          </svg>
-          <svg class="sf moon-icon" viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M15.8 12.4A6.2 6.2 0 0 1 7.6 4.2a6.2 6.2 0 1 0 8.2 8.2Z" />
-          </svg>
-        </button>
+      <div class="topbar-controls">
+        <div class="segmented ui-mode-switch" id="uiModeSegmented" role="radiogroup" aria-label="Interface view">
+          <button type="button" class="seg-btn" data-value="simple" aria-checked="false">Simple</button>
+          <button type="button" class="seg-btn" data-value="advanced" aria-checked="false">Advanced</button>
+        </div>
+
+        <div class="status-cluster">
+          <span id="gpuBadge" class="status-chip adv-only">
+            <span class="status-dot"></span>
+            <span class="status-text">GPU…</span>
+          </span>
+          <span id="streamBadge" class="status-chip adv-only">
+            <span class="status-dot"></span>
+            <span class="status-text">Checking…</span>
+          </span>
+          <span id="netBadge" class="status-chip ok adv-only">
+            <span class="status-dot"></span>
+            <span class="status-text">Online</span>
+          </span>
+          <button id="logsBtn" class="chip-btn chip-neutral adv-only" type="button" title="View diagnostics, timings, IP & error logs">
+            <span>Logs</span>
+            <span id="logsErrCount" class="logs-err-pill" style="display: none;">0</span>
+          </button>
+          <button id="installAppBtn" class="chip-btn" style="display: none;" title="Install as an offline desktop app">
+            <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
+              <path
+                d="M10 3v9.5m0 0-3.5-3.5M10 12.5l3.5-3.5M4.5 14.5v1a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-1" />
+            </svg>
+            <span>Install</span>
+          </button>
+          <button id="themeToggleBtn" class="icon-circle-btn" type="button" aria-label="Toggle appearance"
+            title="Toggle Light / Dark appearance">
+            <svg class="sf sun-icon" viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="10" cy="10" r="3.5" />
+              <path
+                d="M10 2.5v1.6M10 15.9v1.6M2.5 10h1.6M15.9 10h1.6M4.7 4.7l1.1 1.1M14.2 14.2l1.1 1.1M15.3 4.7l-1.1 1.1M5.8 14.2l-1.1 1.1" />
+            </svg>
+            <svg class="sf moon-icon" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M15.8 12.4A6.2 6.2 0 0 1 7.6 4.2a6.2 6.2 0 1 0 8.2 8.2Z" />
+            </svg>
+          </button>
+        </div>
       </div>
     </div>
   </header>
@@ -106,10 +113,10 @@
       <div class="panel-head">
         <div>
           <h2>Sequence</h2>
-          <p class="caption">Assemble clips in exact playback order. Only container headers are read.</p>
+          <p class="caption adv-only">Assemble clips in exact playback order. Only container headers are read.</p>
         </div>
         <div class="action-bar">
-          <button id="addIntroBtn" class="btn-secondary" type="button" title="Insert clip at the beginning">
+          <button id="addIntroBtn" class="btn-secondary adv-only" type="button" title="Insert clip at the beginning">
             <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
               <path d="M10 4.5v11M4.5 10h11" />
             </svg>
@@ -121,7 +128,7 @@
             </svg>
             <span>Add Videos</span>
           </button>
-          <button id="addOutroBtn" class="btn-secondary" type="button" title="Append clip at the end">
+          <button id="addOutroBtn" class="btn-secondary adv-only" type="button" title="Append clip at the end">
             <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
               <path d="M10 4.5v11M4.5 10h11" />
             </svg>
@@ -159,7 +166,7 @@
         <input id="restoreInput" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.m4v" hidden />
       </div>
 
-      <div id="pinnedBar" class="pinned-bar">
+      <div id="pinnedBar" class="pinned-bar adv-only">
         <div class="pinned-info">
           <label class="profile-picker">
             <span class="pinned-label">Profile</span>
@@ -189,7 +196,7 @@
         </div>
       </div>
 
-      <div id="profileBar" class="profile-bar" style="display: none;">
+      <div id="profileBar" class="profile-bar adv-only" style="display: none;">
         <div id="profilePills" class="profile-pills"></div>
         <button id="normalizeAllBtn" class="btn-secondary btn-compact" type="button" style="display: none;">
           Convert Mismatched
@@ -201,11 +208,11 @@
 
     <!-- Inspector Sidebar -->
     <aside class="surface inspector-panel" aria-label="Export settings">
-      <div class="panel-head compact">
+      <div class="panel-head compact adv-only">
         <h2>Export</h2>
       </div>
 
-      <div class="control-group">
+      <div class="control-group adv-only">
         <span class="control-label">Mixing Mode</span>
         <div class="segmented" id="modeSegmented" role="radiogroup" aria-label="Mixing Mode">
           <button type="button" class="seg-btn is-active" data-value="auto" aria-checked="true">Auto</button>
@@ -215,7 +222,7 @@
         <p id="modeDesc" class="control-hint"></p>
       </div>
 
-      <div class="control-group">
+      <div class="control-group adv-only">
         <span class="control-label">Container</span>
         <div class="segmented two-up" id="containerSegmented" role="radiogroup" aria-label="Container">
           <button type="button" class="seg-btn is-active" data-value="mp4" aria-checked="true">MP4</button>
@@ -223,7 +230,7 @@
         </div>
       </div>
 
-      <div class="control-group">
+      <div class="control-group adv-only">
         <label class="check-row" for="matchLoudnessInput">
           <input id="matchLoudnessInput" type="checkbox" />
           <span>Match audio levels</span>
@@ -231,7 +238,7 @@
         <span id="matchLoudnessHint" class="name-template-help">Evens out quiet and loud clips. Video stays lossless when it can; only the audio is re-encoded.</span>
       </div>
 
-      <div class="control-group">
+      <div class="control-group adv-only">
         <label class="check-row" for="inbandHeadersInput">
           <input id="inbandHeadersInput" type="checkbox" checked />
           <span>In-band headers (avc3)</span>
@@ -239,7 +246,7 @@
         <span id="inbandHeadersHint" class="name-template-help">Keeps the video lossless when a re-encoded intro or outro differs from the main video only in its codec headers. Plays in Chrome, VLC, mpv and YouTube, but Safari, QuickTime and some TV players may not play it.</span>
       </div>
 
-      <div class="control-group">
+      <div class="control-group adv-only">
         <span class="control-label">Fade between clips</span>
         <div class="segmented" id="fadeSegmented" role="radiogroup" aria-label="Fade between clips">
           <button type="button" class="seg-btn is-active" data-value="0" aria-checked="true">Off</button>
@@ -249,14 +256,14 @@
         <span id="fadeHint" class="name-template-help"></span>
       </div>
 
-      <div class="control-group">
+      <div class="control-group adv-only">
         <label class="control-label" for="nameTemplateInput">File name</label>
         <input id="nameTemplateInput" class="trim-input name-template-input" type="text" spellcheck="false" />
         <span class="name-template-help">Tokens: {main} {intro} {outro} {profile} {date} {time} {clips}. Saved per profile.</span>
         <span class="name-template-preview">→ <span id="namePreview"></span></span>
       </div>
 
-      <div class="control-group" id="reencodeOptions" style="display: none;">
+      <div class="control-group adv-only" id="reencodeOptions" style="display: none;">
         <span class="control-label">Output Resolution</span>
         <div class="segmented" id="resSegmented" role="radiogroup" aria-label="Output Resolution">
           <button type="button" class="seg-btn is-active" data-value="auto" aria-checked="true">Auto</button>
@@ -266,7 +273,7 @@
         </div>
       </div>
 
-      <div class="control-group" id="fpsOptions" style="display: none;">
+      <div class="control-group adv-only" id="fpsOptions" style="display: none;">
         <span class="control-label">Frame Rate (CFR)</span>
         <div class="segmented" id="fpsSegmented" role="radiogroup" aria-label="Output Frame Rate">
           <button type="button" class="seg-btn is-active" data-value="match" aria-checked="true">Match</button>
@@ -277,7 +284,7 @@
         </div>
       </div>
 
-      <div class="control-group" id="qualityOptions" style="display: none;">
+      <div class="control-group adv-only" id="qualityOptions" style="display: none;">
         <span class="control-label">Encoding Quality</span>
         <div class="segmented" id="qualitySegmented" role="radiogroup" aria-label="Encoding Quality">
           <button type="button" class="seg-btn" data-value="compact" aria-checked="false">Compact</button>
@@ -303,7 +310,7 @@
         <span>Mix &amp; Save Video…</span>
       </button>
 
-      <button id="batchBtn" class="btn-secondary btn-batch" type="button" title="Put the saved intro and outro around each video you pick, one file per video">
+      <button id="batchBtn" class="btn-secondary btn-batch adv-only" type="button" title="Put the saved intro and outro around each video you pick, one file per video">
         <span>Batch: saved intro/outro on many videos…</span>
       </button>
       <input id="batchInput" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.m4v" hidden />
@@ -344,7 +351,7 @@
     </aside>
   </main>
 
-  <section class="info-footer" aria-label="About ClipJoin">
+  <section class="info-footer adv-only" aria-label="About ClipJoin">
     <div class="info-grid">
       <article class="info-card">
         <h2>Lossless MP4 &amp; MKV Video Merger</h2>
@@ -356,7 +363,7 @@
       </article>
       <article class="info-card">
         <h2>100% Offline, Zero Upload Privacy</h2>
-        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active. To fix bugs, ClipJoin sends basic diagnostics (errors, timings, codec details and approximate location from your IP address), never your videos or file names. You can turn this off in Logs.</p>
+        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active. To fix bugs, ClipJoin sends error reports (errors, codec details and approximate location from your IP address), never your videos or file names. You can turn this off in Logs.</p>
       </article>
       <article class="info-card">
         <h2>Preview-Free Trimming &amp; Encoding</h2>
@@ -373,7 +380,7 @@
           <p class="caption" id="logsMetaLine">Session active · Local buffer ready</p>
           <label class="check-row diag-toggle" for="sendDiagnosticsInput">
             <input id="sendDiagnosticsInput" type="checkbox" />
-            <span>Send diagnostics to help fix bugs (errors, timings, codecs; never videos or file names)</span>
+            <span>Send error logs to help fix bugs (errors, codecs; never videos or file names)</span>
           </label>
         </div>
         <div class="logs-actions">

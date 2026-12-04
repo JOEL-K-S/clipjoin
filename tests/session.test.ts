@@ -29,6 +29,21 @@ describe('session entries', () => {
     ]);
   });
 
+  it('keeps per-clip audio gain and mute state across save/restore', () => {
+    const clip = makeClip({
+      name: 'loud.mp4',
+      durationSec: 40,
+      audioGainDb: -4.5,
+      audioMuted: true,
+      file: fakeFile('loud.mp4', 500_000),
+    });
+    const entry = toSessionEntry(clip);
+    expect(entry).toMatchObject({ audioGainDb: -4.5, audioMuted: true });
+    const restored = applySessionTrim(makeClip({ durationSec: 40 }), entry);
+    expect(restored.audioGainDb).toBe(-4.5);
+    expect(restored.audioMuted).toBe(true);
+  });
+
   it('clamps trims to a clip that got shorter and drops parts past its end', () => {
     const entry = {
       name: 'a',

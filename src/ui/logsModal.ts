@@ -35,7 +35,7 @@ function renderLogsUI(): void {
     : net
       ? `IP: ${net.ip}${net.city || net.country ? ` (${[net.city, net.country].filter(Boolean).join(', ')})` : ''}`
       : navigator.onLine
-        ? 'Syncing IP with /api/log…'
+        ? 'Error reporting on (non-error logs stay local)'
         : 'Offline (local logs only)';
   logsMetaLine.textContent = `Session ${getSessionId()} · ${netLabel} · ${getLogs().length} events`;
 

@@ -26,9 +26,9 @@ describe('redactForServer', () => {
 });
 
 describe('diagnostics switch', () => {
-  it('sends by default, and stops sending when switched off (still logs locally)', async () => {
+  it('only sends error logs to /api/log, keeps info/warn local, and respects switch', async () => {
     const { vi } = await import('vitest');
-    const { logEvent, getLogs, setServerDiagnosticsEnabled, isServerDiagnosticsEnabled } = await import(
+    const { logEvent, logError, getLogs, setServerDiagnosticsEnabled, isServerDiagnosticsEnabled } = await import(
       '../src/telemetry'
     );
     const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
@@ -36,16 +36,20 @@ describe('diagnostics switch', () => {
     vi.stubGlobal('navigator', { onLine: true, webdriver: false });
     try {
       expect(isServerDiagnosticsEnabled()).toBe(true);
-      await logEvent({ event: 'probe_on' });
+      await logEvent({ event: 'encode_done' });
+      await logEvent({ event: 'mix_cancelled', level: 'warn' });
+      expect(fetchMock).toHaveBeenCalledTimes(0);
+
+      await logError('mix_error', new Error('boom'), 'mixVideos');
       expect(fetchMock).toHaveBeenCalledTimes(1);
 
       setServerDiagnosticsEnabled(false);
-      await logEvent({ event: 'probe_off' });
+      await logError('mix_error_off', new Error('ignored'), 'mixVideos');
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(getLogs()[0].event).toBe('probe_off');
+      expect(getLogs()[0].event).toBe('mix_error_off');
 
       setServerDiagnosticsEnabled(true);
-      await logEvent({ event: 'probe_back_on' });
+      await logError('mix_error_back_on', new Error('sent'), 'mixVideos');
       expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
       vi.unstubAllGlobals();

@@ -158,8 +158,8 @@ const SEND_KEY = 'cj-send-diagnostics';
 let sendOverride: boolean | null = null;
 
 /**
- * Whether diagnostics are sent to /api/log. On by default, except for browsers that send
- * Global Privacy Control. Logs are always kept locally for the Logs panel either way.
+ * Whether error reports are sent to /api/log. On by default, except for browsers that send
+ * Global Privacy Control. Info/warn/error logs are always kept locally for the Logs panel.
  */
 export function isServerDiagnosticsEnabled(): boolean {
   if (sendOverride !== null) return sendOverride;
@@ -209,9 +209,10 @@ export async function logEvent(params: {
 
   const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
   if (
+    entry.level !== 'error' ||
     params.skipServer ||
     !isServerDiagnosticsEnabled() ||
-    (isAutomated && params.event === 'session_start') ||
+    isAutomated ||
     (typeof navigator !== 'undefined' && !navigator.onLine)
   ) {
     return;

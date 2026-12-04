@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { chooseMixPlan, describeExportPlan, preflightMix } from '../src/engine/preflight';
+import {
+  chooseMixPlan,
+  clipGainLinear,
+  describeExportPlan,
+  formatGainDb,
+  hasCustomAudioGain,
+  preflightMix,
+} from '../src/engine/preflight';
 import { analyzeCompatibility } from '../src/probe';
 import { makeClip } from './helpers';
 
@@ -124,5 +131,42 @@ describe('fades', () => {
     const plan = describeExportPlan('auto', compat, { fadeSec: 1 });
     expect(plan.kind).toBe('reencode');
     expect(plan.detail).toMatch(/1 s fades/);
+  });
+});
+
+describe('per-clip audio gain', () => {
+  const matched = [makeClip({ name: 'a.mp4' }), makeClip({ name: 'b.mp4', durationSec: 60 })];
+
+  it('converts dB and mute state to linear gain multipliers safely', () => {
+    expect(clipGainLinear(makeClip({ hasAudio: true }))).toBe(1);
+    expect(clipGainLinear(makeClip({ hasAudio: true, audioGainDb: 6 }))).toBeCloseTo(Math.pow(10, 6 / 20), 5);
+    expect(clipGainLinear(makeClip({ hasAudio: true, audioGainDb: -6 }))).toBeCloseTo(Math.pow(10, -6 / 20), 5);
+    expect(clipGainLinear(makeClip({ hasAudio: true, audioGainDb: 6, audioMuted: true }))).toBe(0);
+    expect(clipGainLinear(makeClip({ hasAudio: false, audioGainDb: 6 }))).toBe(0);
+    // Clamps out-of-range dB values.
+    expect(clipGainLinear(makeClip({ hasAudio: true, audioGainDb: 99 }))).toBeCloseTo(Math.pow(10, 12 / 20), 5);
+    expect(clipGainLinear(makeClip({ hasAudio: true, audioGainDb: -99 }))).toBeCloseTo(Math.pow(10, -24 / 20), 5);
+  });
+
+  it('detects custom gains only on clips with audio and formats badges clearly', () => {
+    expect(hasCustomAudioGain(matched)).toBe(false);
+    expect(hasCustomAudioGain([makeClip({ hasAudio: false, audioMuted: true })])).toBe(false);
+    expect(hasCustomAudioGain([makeClip({ hasAudio: true, audioGainDb: 3.5 })])).toBe(true);
+    expect(hasCustomAudioGain([makeClip({ hasAudio: true, audioMuted: true })])).toBe(true);
+
+    expect(formatGainDb(0, false)).toBe('0 dB');
+    expect(formatGainDb(4.5, false)).toBe('+4.5 dB');
+    expect(formatGainDb(-6, false)).toBe('-6.0 dB');
+    expect(formatGainDb(6, true)).toBe('Muted');
+  });
+
+  it('re-encodes only audio in Auto mode when per-clip gain is set', () => {
+    const compat = analyzeCompatibility(matched);
+    expect(chooseMixPlan('auto', compat, { audioGain: true })).toBe('audio');
+    expect(chooseMixPlan('copy', compat, { audioGain: true })).toBe('copy');
+    const plan = describeExportPlan('auto', compat, { audioGain: true });
+    expect(plan.kind).toBe('audio');
+    expect(plan.label).toBe('Lossless video, audio re-encoded');
+    expect(plan.detail).toMatch(/per-clip gain/);
   });
 });

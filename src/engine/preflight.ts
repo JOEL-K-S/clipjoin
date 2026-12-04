@@ -1,10 +1,42 @@
 import type { ClipMetadata, CompatibilityReport, MixMode, UsedMode } from '../types';
 import { assertClipDecodable } from './common';
 
+export const MIN_GAIN_DB = -24;
+export const MAX_GAIN_DB = 12;
+
+/** Clamp dB to [MIN_GAIN_DB, MAX_GAIN_DB] and convert to linear amplitude multiplier (0 when muted). */
+export function clipGainLinear(
+  clip: Pick<ClipMetadata, 'hasAudio' | 'audioGainDb' | 'audioMuted'>,
+): number {
+  if (!clip.hasAudio || clip.audioMuted) return 0;
+  const raw = clip.audioGainDb ?? 0;
+  if (!Number.isFinite(raw) || raw === 0) return 1;
+  const db = Math.min(MAX_GAIN_DB, Math.max(MIN_GAIN_DB, raw));
+  return Math.pow(10, db / 20);
+}
+
+/** True when at least one clip with audio has a non-zero dB adjustment or is muted. */
+export function hasCustomAudioGain(
+  clips: Array<Pick<ClipMetadata, 'hasAudio' | 'audioGainDb' | 'audioMuted'>>,
+): boolean {
+  return clips.some((c) => c.hasAudio && (Boolean(c.audioMuted) || Math.abs(c.audioGainDb ?? 0) >= 0.05));
+}
+
+/** Format a clip's gain setting for UI badges and readouts (e.g. "0 dB", "+4.5 dB", "Muted"). */
+export function formatGainDb(db = 0, muted = false): string {
+  if (muted) return 'Muted';
+  if (!Number.isFinite(db) || Math.abs(db) < 0.05) return '0 dB';
+  const rounded = Math.round(db * 10) / 10;
+  const text = Number.isInteger(rounded) ? `${rounded}.0` : String(rounded);
+  return `${rounded > 0 ? `+${text}` : text} dB`;
+}
+
 /** Export options that change which plan is possible. */
 export interface PlanOptions {
   /** Even out loudness (needs audio re-encoding). */
   matchLoudness?: boolean;
+  /** At least one clip has a per-clip gain / mute override (needs audio re-encoding). */
+  audioGain?: boolean;
   /** Fade length in seconds at every join; 0 or undefined = off (needs a full re-encode). */
   fadeSec?: number;
   /**
@@ -48,7 +80,7 @@ export function chooseMixPlan(mode: MixMode, compat: CompatibilityReport, opts: 
   if (mode === 'copy') return 'copy';
   if (mode === 'reencode' || (opts.fadeSec ?? 0) > 0) return 'reencode';
   if (!videoCopyable(compat, opts)) return 'reencode';
-  return compat.audioMatches && !opts.matchLoudness ? 'copy' : 'audio';
+  return compat.audioMatches && !opts.matchLoudness && !opts.audioGain ? 'copy' : 'audio';
 }
 
 /**
@@ -121,6 +153,7 @@ export function describeExportPlan(
 ): ExportPlan {
   const extras = [
     opts.matchLoudness ? 'Audio levels will be matched.' : '',
+    opts.audioGain ? 'Per-clip audio gains applied.' : '',
     (opts.fadeSec ?? 0) > 0 && mode !== 'copy' ? `${opts.fadeSec} s fades at every join.` : '',
   ]
     .filter(Boolean)
@@ -143,11 +176,17 @@ export function describeExportPlan(
   const via = inbandName(opts.container);
   const inbandNote = `Each clip keeps its own codec headers (${via}). Safari, QuickTime and some TV players can't play this.`;
   if (mode !== 'copy' && chooseMixPlan(mode, compat, opts) === 'audio') {
+    const audioReasons = [
+      opts.matchLoudness ? 'match levels' : '',
+      opts.audioGain ? 'apply per-clip gain' : '',
+    ]
+      .filter(Boolean)
+      .join(' and ');
     return {
       kind: 'audio',
       label: inband ? `Lossless video (needs ${via}), audio re-encoded` : 'Lossless video, audio re-encoded',
       detail: compat.audioMatches
-        ? `Video is copied as-is. Audio is re-encoded to match levels.${inband ? ` ${inbandNote}` : ''}`
+        ? `Video is copied as-is. Audio is re-encoded to ${audioReasons || 'apply audio settings'}.${inband ? ` ${inbandNote}` : ''}`
         : `Video is copied as-is${inband ? ` (${via})` : ''}. The audio differs: ${firstReason(compat, 'Audio')}`,
       inband,
     };

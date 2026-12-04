@@ -40,6 +40,10 @@ export interface ClipMetadata {
   canDecodeVideo: boolean;
   canDecodeAudio: boolean;
   normalizedTargetKey?: string;
+  /** Per-clip manual audio gain in dB (-24 to +12). Undefined or 0 = unity (0 dB). */
+  audioGainDb?: number;
+  /** True when the clip's audio track should be silenced during mix. */
+  audioMuted?: boolean;
 }
 
 export interface ProfileSummary {

@@ -289,8 +289,8 @@ export async function POST(request: Request): Promise<Response> {
   const event = safeStr(body.event, 64) ?? 'unknown';
   const level = body.level === 'error' || body.level === 'warn' ? body.level : 'info';
 
-  // Skip automated headless crawlers from polluting server/external logs on idle pings
-  if (userAgent && BOT_UA_PATTERN.test(userAgent) && level === 'info') {
+  // Only persist and log error reports on Vercel; ignore info/warn events from older clients.
+  if (level !== 'error' || (userAgent && BOT_UA_PATTERN.test(userAgent) && level !== 'error')) {
     return Response.json(
       { ok: true, filtered: true, receivedAt, ip, geo },
       { status: 200, headers: { 'Cache-Control': 'no-store' } },

@@ -10,9 +10,20 @@ import {
   type SavedSession,
 } from './session';
 import { grabFrame, thumbnailFileName, type ThumbnailFormat } from './thumbnail';
+import { createAudioPreviewController, type PlaybackState } from './ui/audioPreview';
+import { createTrimTimeline, type TrimTimelineHandle } from './ui/trimTimeline';
 import { buildBatchJobs, summarizeBatch, uniqueFileName, type BatchOutcome } from './batch';
 import { inbandMismatch } from './engine/inband';
-import { chooseMixPlan, describeExportPlan, preflightMix, type PlanOptions } from './engine/preflight';
+import {
+  chooseMixPlan,
+  describeExportPlan,
+  formatGainDb,
+  hasCustomAudioGain,
+  MAX_GAIN_DB,
+  MIN_GAIN_DB,
+  preflightMix,
+  type PlanOptions,
+} from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import { applyNamingTemplate, loadProfiles, saveProfiles, type ProfileState } from './profiles';
@@ -119,7 +130,14 @@ import {
   pinnedEmpty,
   profileSelect,
   saveProfileBtn,
+  uiModeSegmented,
 } from './ui/dom';
+import {
+  resolveExportConfig,
+  resolveInitialUiMode,
+  type AdvancedExportState,
+  type UiMode,
+} from './ui/viewMode';
 import { updateEnvironmentBadges } from './ui/environment';
 import {
   clipTrimmedDuration,
@@ -169,8 +187,96 @@ let selectedFps: TargetFps = 'match';
 let selectedQuality: QualityPreset = 'high';
 let fileDragDepth = 0;
 
+const UI_MODE_KEY = 'cj-ui-mode';
+function readInitialUiMode(): UiMode {
+  const isMobile = typeof window !== 'undefined' && window.matchMedia('(max-width: 920px)').matches;
+  try {
+    return resolveInitialUiMode(localStorage.getItem(UI_MODE_KEY), isMobile);
+  } catch {
+    return resolveInitialUiMode(null, isMobile);
+  }
+}
+
+let currentUiMode: UiMode = readInitialUiMode();
+
+function activeExportConfig(): AdvancedExportState {
+  return resolveExportConfig(currentUiMode, {
+    mode: selectedMode,
+    container: selectedContainer,
+    targetResolution: selectedResolution,
+    targetFps: selectedFps,
+    quality: selectedQuality,
+    matchLoudness: matchLoudnessInput.checked && selectedMode !== 'copy',
+    fadeSec: selectedMode === 'copy' ? 0 : selectedFade,
+    inbandHeaders: inbandHeadersInput.checked,
+  });
+}
+
+function applyUiMode(mode: UiMode, persist = false): void {
+  currentUiMode = mode;
+  document.body.dataset.ui = mode;
+  uiModeSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((btn) => {
+    const on = btn.dataset.value === mode;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-checked', String(on));
+  });
+  const mixLabel = mixBtn.querySelector('span');
+  if (mixLabel) {
+    mixLabel.textContent = mode === 'simple' ? 'Merge Videos…' : 'Mix & Save Video…';
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(UI_MODE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  }
+  snapCache.clear();
+  updateModeDescription();
+  renderQueue();
+}
+
 const openTrimIds = new Set<string>();
+const openTimelines = new Map<string, TrimTimelineHandle>();
+const clipRowEls = new Map<string, HTMLElement>();
 let pinnedSummary: { intro: string | null; outro: string | null } = { intro: null, outro: null };
+
+function syncPlaybackUI(ps: PlaybackState): void {
+  clipRowEls.forEach((rowEl, clipId) => {
+    const isThis = ps.clipId === clipId;
+    const playing = isThis && ps.status === 'playing';
+    const playBtn = rowEl.querySelector<HTMLButtonElement>('.clip-play-btn');
+    if (playBtn) {
+      playBtn.classList.toggle('is-playing', playing);
+      playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+      playBtn.title = playing ? 'Stop audio preview' : 'Preview clip audio with gain';
+      playBtn.setAttribute('aria-label', playBtn.title);
+    }
+    const peakEl = rowEl.querySelector<HTMLElement>('.clip-clipping-badge');
+    if (peakEl) {
+      peakEl.style.display = playing && ps.clipping ? 'inline-flex' : 'none';
+    }
+    const errEl = rowEl.querySelector<HTMLElement>('.clip-preview-err');
+    if (errEl) {
+      const msg = isThis && ps.status === 'error' ? ps.errorMessage : null;
+      errEl.textContent = msg ?? '';
+      errEl.style.display = msg ? 'inline' : 'none';
+    }
+  });
+}
+
+const audioPreview = createAudioPreviewController({
+  onTimeUpdate: (clipId, timeSec) => {
+    frameTimes.set(clipId, timeSec);
+    openTimelines.get(clipId)?.setFrameTime(timeSec);
+    const rowEl = clipRowEls.get(clipId);
+    const frameInput = rowEl?.querySelector<HTMLInputElement>('.trim-frame-input');
+    if (frameInput && document.activeElement !== frameInput) {
+      frameInput.value = fmtTimestampInput(timeSec);
+    }
+  },
+  onStateChange: syncPlaybackUI,
+});
 
 function setupSegmented<T extends string>(container: HTMLElement, onChange: (value: T) => void): void {
   container.addEventListener('click', (e) => {
@@ -188,11 +294,13 @@ function setupSegmented<T extends string>(container: HTMLElement, onChange: (val
 }
 
 function setSegmentedDisabled(disabled: boolean): void {
-  [modeSegmented, containerSegmented, resSegmented, fpsSegmented, qualitySegmented].forEach((group) => {
-    group.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
-      b.disabled = disabled;
-    });
-  });
+  [uiModeSegmented, modeSegmented, containerSegmented, resSegmented, fpsSegmented, qualitySegmented].forEach(
+    (group) => {
+      group.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
+        b.disabled = disabled;
+      });
+    },
+  );
 }
 
 let profileState: ProfileState = loadProfiles();
@@ -205,6 +313,7 @@ function activeProfile() {
 function outputFileName(): string {
   const refIdx = compat?.referenceIndex ?? 0;
   const ref = clips[refIdx];
+  const cfg = activeExportConfig();
   return applyNamingTemplate(
     activeProfile().template,
     {
@@ -215,7 +324,7 @@ function outputFileName(): string {
       date: new Date(),
       clips: clips.length,
     },
-    selectedContainer,
+    cfg.container,
   );
 }
 
@@ -476,9 +585,10 @@ function handleWorkerOutboundTelemetry(msg: Extract<WorkerOutboundMessage, { typ
 }
 
 function estimateOutputBytes(): { bytes: number; label: string } {
+  const cfg = activeExportConfig();
   const willReencode =
-    selectedMode === 'reencode' ||
-    (selectedMode === 'auto' &&
+    cfg.mode === 'reencode' ||
+    (cfg.mode === 'auto' &&
       Boolean(compat && chooseMixPlan('auto', compat, planOptions()) === 'reencode'));
 
   if (!willReencode) {
@@ -490,11 +600,11 @@ function estimateOutputBytes(): { bytes: number; label: string } {
   }
 
   const refHeight =
-    selectedResolution === '4k'
+    cfg.targetResolution === '4k'
       ? 2160
-      : selectedResolution === '1080p'
+      : cfg.targetResolution === '1080p'
         ? 1080
-        : selectedResolution === '720p'
+        : cfg.targetResolution === '720p'
           ? 720
           : (clips[compat?.referenceIndex ?? 0]?.height ?? 1080);
 
@@ -507,9 +617,9 @@ function estimateOutputBytes(): { bytes: number; label: string } {
 
   const totalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
   const audioMbps = clips.some((c) => c.hasAudio) ? 0.16 : 0;
-  const totalMbps = mbpsTable[tier][selectedQuality] + audioMbps;
+  const totalMbps = mbpsTable[tier][cfg.quality] + audioMbps;
   const bytes = totalDur * totalMbps * 125_000;
-  const qualityName = selectedQuality.charAt(0).toUpperCase() + selectedQuality.slice(1);
+  const qualityName = cfg.quality.charAt(0).toUpperCase() + cfg.quality.slice(1);
   return { bytes, label: `~${fmtSize(bytes)} (${qualityName})` };
 }
 
@@ -531,10 +641,24 @@ function updatePlanBadge(): void {
     planBadge.style.display = 'none';
     return;
   }
-  const plan = describeExportPlan(selectedMode, analyzeCompatibility(expandClipRanges(clips)), planOptions());
+  const cfg = activeExportConfig();
+  const plan = describeExportPlan(cfg.mode, analyzeCompatibility(expandClipRanges(clips)), planOptions());
   planBadge.style.display = 'flex';
   planBadge.classList.toggle('is-reencode', plan.kind === 'reencode');
   planBadge.classList.toggle('is-audio', plan.kind === 'audio');
+  if (currentUiMode === 'simple') {
+    planLabel.textContent =
+      plan.kind === 'lossless'
+        ? 'Instant lossless merge'
+        : plan.kind === 'audio'
+          ? 'Lossless video, audio adjusted'
+          : 'Auto re-encode';
+    planDetail.textContent =
+      plan.kind === 'reencode'
+        ? 'Formats differ—ClipJoin will convert them automatically.'
+        : 'Ready with fastest packet copy.';
+    return;
+  }
   planLabel.textContent = plan.label;
   planDetail.textContent = plan.detail;
 }
@@ -548,7 +672,7 @@ const snapCache = new Map<string, number[] | 'pending'>();
 function losslessStartsFor(clip: ClipMetadata): number[] | null {
   if (!compat || clips.length < 2) return null;
   // Audio-only re-encode still copies video packets, so the keyframe snap applies.
-  if (describeExportPlan(selectedMode, compat, planOptions()).kind === 'reencode') return null;
+  if (describeExportPlan(activeExportConfig().mode, compat, planOptions()).kind === 'reencode') return null;
   if (!isClipTrimmed(clip)) return null;
   const key = `${clip.id}|${JSON.stringify(getRanges(clip))}`;
   const cached = snapCache.get(key);
@@ -599,7 +723,10 @@ function moveClip(index: number, delta: number): void {
 function removeClip(index: number): void {
   if (isBusy) return;
   const removed = clips[index];
-  if (removed) openTrimIds.delete(removed.id);
+  if (removed) {
+    openTrimIds.delete(removed.id);
+    if (audioPreview.getState().clipId === removed.id) audioPreview.stop();
+  }
   clips = clips.filter((_, i) => i !== index);
   recomputeAndRender();
 }
@@ -717,6 +844,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
   if (!reference) return;
 
   const jobStart = performance.now();
+  audioPreview.stop();
   isBusy = true;
   renderQueue();
   await acquireWakeLock();
@@ -784,8 +912,10 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
 
       const freshClip = await probeVideoFile(normalizedFile, targetClip.id);
       freshClip.normalizedTargetKey = buildNormTargetKey(reference);
-      // The converted file has the same timeline, so keep the user's trim parts.
+      // The converted file has the same timeline, so keep the user's trim parts and gain.
       setRanges(freshClip, getRanges(targetClip));
+      if (targetClip.audioGainDb !== undefined) freshClip.audioGainDb = targetClip.audioGainDb;
+      if (targetClip.audioMuted) freshClip.audioMuted = true;
       clips[idx] = freshClip;
 
       void logEvent({
@@ -899,7 +1029,18 @@ function renderQueue(): void {
   updateEstimateUI();
   renderProfileBar();
 
-  if (clips.length < 2) {
+  if (currentUiMode === 'simple') {
+    if (clips.length < 2) {
+      compatBanner.className = 'callout';
+      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add at least two videos to merge them in order.</div>`;
+    } else if (compat?.canPacketCopy || (compat?.inbandVideoOk && compat?.audioMatches)) {
+      compatBanner.className = 'callout ok';
+      compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All ${clips.length} clips are ready.</strong> Instant lossless merge is available.</div>`;
+    } else {
+      compatBanner.className = 'callout';
+      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body"><strong>${clips.length} clips ready.</strong> Formats differ, so ClipJoin will convert automatically when merging.</div>`;
+    }
+  } else if (clips.length < 2) {
     compatBanner.className = 'callout';
     compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add at least two videos—such as an <strong>Intro</strong>, your <strong>Main</strong> video, and an <strong>Outro</strong>—to inspect compatibility.</div>`;
   } else if (compat?.canPacketCopy) {
@@ -943,12 +1084,37 @@ function renderQueue(): void {
   const mismatched = new Set(compat ? compat.mismatchedIndices : []);
 
   queueList.innerHTML = '';
+  openTimelines.clear();
+  clipRowEls.clear();
   clips.forEach((c, i) => {
     const row = document.createElement('div');
     row.className = 'clip-row';
+    clipRowEls.set(c.id, row);
     row.draggable = !isBusy;
 
-    row.addEventListener('dragstart', () => {
+    const interactiveSel = 'input, button, .clip-gain-row, .trim-drawer, .trim-timeline';
+    const restoreDraggable = () => {
+      row.draggable = !isBusy;
+    };
+    row.addEventListener(
+      'pointerdown',
+      (e) => {
+        if ((e.target as HTMLElement | null)?.closest(interactiveSel)) {
+          row.draggable = false;
+          window.addEventListener('pointerup', restoreDraggable, { once: true });
+          window.addEventListener('pointercancel', restoreDraggable, { once: true });
+        } else {
+          row.draggable = !isBusy;
+        }
+      },
+      true,
+    );
+
+    row.addEventListener('dragstart', (e) => {
+      if (!row.draggable || (e.target as HTMLElement | null)?.closest(interactiveSel)) {
+        e.preventDefault();
+        return;
+      }
       dragStartIndex = i;
       row.classList.add('dragging');
     });
@@ -997,9 +1163,9 @@ function renderQueue(): void {
     if (trimmed) {
       tags += '<span class="tag tag-diff">Trimmed</span>';
     }
-    if (isAlreadyNormalized && mismatched.has(i)) {
+    if (isAlreadyNormalized && mismatched.has(i) && currentUiMode === 'advanced') {
       tags += '<span class="tag tag-intro">Normalized</span>';
-    } else if (mismatched.has(i)) {
+    } else if (mismatched.has(i) && currentUiMode === 'advanced') {
       const clipInbandOk = Boolean(inbandActive() && refClip && !inbandMismatch(refClip, c));
       const inbandTag = selectedContainer === 'mkv' ? 'in-band' : 'avc3';
       for (const d of diffs) {
@@ -1035,6 +1201,77 @@ function renderQueue(): void {
       : '';
 
     const trimOpen = openTrimIds.has(c.id);
+    const gainDb = c.audioGainDb ?? 0;
+    const isMuted = Boolean(c.audioMuted);
+    const hasGain = c.hasAudio && (isMuted || Math.abs(gainDb) >= 0.05);
+    if (hasGain) {
+      tags += `<span class="tag tag-intro">${formatGainDb(gainDb, isMuted)}</span>`;
+    }
+
+    const cfgMode = activeExportConfig().mode;
+    const gainRowHtml = c.hasAudio
+      ? `
+        <div class="clip-gain-row${cfgMode === 'copy' ? ' is-ignored' : ''}">
+          <button type="button" class="clip-play-btn" ${isBusy ? 'disabled' : ''} title="Preview clip audio with gain" aria-label="Preview clip audio with gain">
+            ${ICONS.play}
+          </button>
+          <button type="button" class="clip-mute-btn${isMuted ? ' is-muted' : ''}" ${isBusy ? 'disabled' : ''} title="${isMuted ? 'Unmute clip audio' : 'Mute clip audio'}" aria-label="${isMuted ? 'Unmute clip audio' : 'Mute clip audio'}" aria-pressed="${isMuted}">
+            ${isMuted ? ICONS.volumeMuted : ICONS.volume}
+          </button>
+          <span class="clip-gain-label">Gain</span>
+          <input type="range" class="clip-gain-slider" min="${MIN_GAIN_DB}" max="${MAX_GAIN_DB}" step="0.5" value="${gainDb}" ${isBusy || isMuted ? 'disabled' : ''} aria-label="Audio gain for ${escapeHtml(c.name)} (dB)" />
+          <span class="clip-gain-val">${formatGainDb(gainDb, isMuted)}</span>
+          <span class="clip-clipping-badge" style="display: none;" title="Audio peaks exceed 0 dBFS — lower gain to avoid clipping">Peak!</span>
+          <button type="button" class="clip-gain-reset" ${isBusy || !hasGain ? 'disabled' : ''} title="Reset audio gain to 0 dB">0 dB</button>
+          ${cfgMode === 'copy' && hasGain ? '<span class="clip-gain-note" title="Switch to Auto mode to apply per-clip gain while keeping video lossless">Ignored in Lossless</span>' : ''}
+          <span class="clip-preview-err" style="display: none;"></span>
+        </div>`
+      : '';
+
+    const bindGainRow = (host: HTMLElement) => {
+      const playBtn = host.querySelector<HTMLButtonElement>('.clip-play-btn');
+      const muteBtn = host.querySelector<HTMLButtonElement>('.clip-mute-btn');
+      const gainSlider = host.querySelector<HTMLInputElement>('.clip-gain-slider');
+      const gainValEl = host.querySelector<HTMLSpanElement>('.clip-gain-val');
+      const gainResetBtn = host.querySelector<HTMLButtonElement>('.clip-gain-reset');
+
+      playBtn?.addEventListener('click', () => {
+        if (isBusy) return;
+        const startAt = frameTimes.get(c.id) ?? getRanges(c)[0].start;
+        void audioPreview.togglePlay(c, startAt);
+      });
+
+      muteBtn?.addEventListener('click', () => {
+        if (isBusy) return;
+        c.audioMuted = !c.audioMuted;
+        audioPreview.setLiveGain(c);
+        recomputeAndRender();
+      });
+
+      gainSlider?.addEventListener('input', () => {
+        const nextDb = Number(gainSlider.value);
+        c.audioGainDb = Math.abs(nextDb) < 0.05 ? undefined : nextDb;
+        if (gainValEl) gainValEl.textContent = formatGainDb(c.audioGainDb ?? 0, c.audioMuted);
+        if (gainResetBtn) gainResetBtn.disabled = isBusy || (!c.audioMuted && c.audioGainDb === undefined);
+        audioPreview.setLiveGain(c);
+        updateEstimateUI();
+      });
+
+      gainSlider?.addEventListener('change', () => {
+        recomputeAndRender();
+      });
+
+      gainResetBtn?.addEventListener('click', () => {
+        if (isBusy) return;
+        c.audioGainDb = undefined;
+        c.audioMuted = undefined;
+        audioPreview.setLiveGain(c);
+        recomputeAndRender();
+      });
+    };
+
+    const showInlineGain = currentUiMode === 'advanced';
+    const trimActive = trimOpen || trimmed || (currentUiMode === 'simple' && hasGain);
 
     row.innerHTML = `
       <div class="row-leading" title="Drag to reorder">
@@ -1049,15 +1286,16 @@ function renderQueue(): void {
         <div class="clip-specs">
           <span>${durSpec}</span>
           <span>${c.width ?? '?'}×${c.height ?? '?'}</span>
-          <span>${codecTxt}${c.fps ? ` · ${c.fps} fps` : ''}</span>
-          <span>${audioTxt}</span>
+          <span class="adv-only">${codecTxt}${c.fps ? ` · ${c.fps} fps` : ''}</span>
+          <span class="adv-only">${audioTxt}</span>
           <span>${fmtSize(c.sizeBytes)}</span>
         </div>
+        ${showInlineGain ? gainRowHtml : ''}
       </div>
       <div class="row-controls">
-        ${matchButtonHtml}
-        ${pinButtonHtml}
-        <button type="button" class="row-icon-btn trim-btn ${trimOpen || trimmed ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim start / end" aria-label="Trim start and end">${ICONS.scissors}</button>
+        ${currentUiMode === 'advanced' ? matchButtonHtml : ''}
+        ${currentUiMode === 'advanced' ? pinButtonHtml : ''}
+        <button type="button" class="row-icon-btn trim-btn ${trimActive ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim &amp; clip options" aria-label="Trim and clip options">${ICONS.scissors}</button>
         <button type="button" class="row-icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move up" aria-label="Move up">${ICONS.up}</button>
         <button type="button" class="row-icon-btn down-btn" ${i === clips.length - 1 || isBusy ? 'disabled' : ''} title="Move down" aria-label="Move down">${ICONS.down}</button>
         <button type="button" class="row-icon-btn remove rm-btn" ${isBusy ? 'disabled' : ''} title="Remove" aria-label="Remove">${ICONS.close}</button>
@@ -1081,6 +1319,8 @@ function renderQueue(): void {
         void pinClip('outro', c);
       });
     }
+
+    if (showInlineGain) bindGainRow(row);
 
     row.querySelector('.trim-btn')?.addEventListener('click', () => {
       if (isBusy) return;
@@ -1131,6 +1371,7 @@ function renderQueue(): void {
       const canAdd = !isBusy && suggestNextRange(c) !== null;
       drawer.innerHTML = `
         <div class="trim-ranges">${rangeRows}</div>
+        ${!showInlineGain ? gainRowHtml : ''}
         <div class="trim-actions">
           <button type="button" class="trim-add-btn" ${canAdd ? '' : 'disabled'} title="Keep another part of this clip">+ Add part</button>
           <span class="trim-summary">Keeping ${fmtDuration(trimmedDur)} of ${fmtDuration(c.durationSec)}${
@@ -1138,7 +1379,7 @@ function renderQueue(): void {
           }</span>
           <button type="button" class="trim-reset-btn" ${isBusy || !trimmed ? 'disabled' : ''}>Reset</button>
         </div>
-        <div class="trim-frame">
+        <div class="trim-frame adv-only">
           <label class="trim-field">
             <span>Frame at</span>
             <input type="text" class="trim-input trim-frame-input" value="${fmtTimestampInput(frameTimes.get(c.id) ?? ranges[0].start)}" />
@@ -1148,6 +1389,7 @@ function renderQueue(): void {
           <span class="trim-frame-status" role="status"></span>
         </div>
       `;
+      if (!showInlineGain) bindGainRow(drawer);
 
       const commitTrim = () => {
         const next = Array.from(drawer.querySelectorAll<HTMLDivElement>('.trim-range')).map((el, k) => {
@@ -1158,6 +1400,7 @@ function renderQueue(): void {
           return { start, end: Math.max(end, start + 0.1) };
         });
         setRanges(c, next);
+        audioPreview.updateClipRanges(c);
         recomputeAndRender();
       };
 
@@ -1187,6 +1430,7 @@ function renderQueue(): void {
             c,
             ranges.filter((_, idx) => idx !== k),
           );
+          audioPreview.updateClipRanges(c);
           recomputeAndRender();
         });
       });
@@ -1195,13 +1439,62 @@ function renderQueue(): void {
         const extra = suggestNextRange(c);
         if (!extra) return;
         setRanges(c, [...ranges, extra]);
+        audioPreview.updateClipRanges(c);
         recomputeAndRender();
       });
 
       const frameInput = drawer.querySelector('.trim-frame-input') as HTMLInputElement;
       const frameStatus = drawer.querySelector('.trim-frame-status') as HTMLSpanElement;
+      const summaryEl = drawer.querySelector('.trim-summary') as HTMLSpanElement;
+      const rangeEls = Array.from(drawer.querySelectorAll<HTMLDivElement>('.trim-range'));
+
+      const timeline = createTrimTimeline({
+        durationSec: c.durationSec,
+        ranges,
+        snappedStarts: snapped,
+        frameTime: frameTimes.get(c.id) ?? ranges[0].start,
+        disabled: isBusy,
+        onLiveChange: (next, changedIndex, edge) => {
+          const rangeEl = rangeEls[changedIndex];
+          if (rangeEl) {
+            const targetInput = rangeEl.querySelector<HTMLInputElement>(
+              edge === 'start' ? '.trim-start-input' : '.trim-end-input',
+            );
+            if (targetInput) targetInput.value = fmtTimestampInput(next[changedIndex][edge]);
+          }
+          const liveSum = next.reduce((acc, item) => acc + Math.max(0, item.end - item.start), 0);
+          summaryEl.textContent = `Keeping ${fmtDuration(liveSum)} of ${fmtDuration(c.durationSec)}${
+            next.length > 1 ? ` in ${next.length} parts` : ''
+          }`;
+        },
+        onCommit: (next) => {
+          const activeHandle = (document.activeElement as HTMLElement | null)?.closest('.trim-timeline') === timeline.element
+            ? (document.activeElement as HTMLElement).dataset.handle
+            : undefined;
+          setRanges(c, next);
+          audioPreview.updateClipRanges(c);
+          recomputeAndRender();
+          if (activeHandle) {
+            queueList.children[i]
+              ?.querySelector<HTMLButtonElement>(`.trim-tl-handle[data-handle="${activeHandle}"]`)
+              ?.focus();
+          }
+        },
+        onFrameTimeChange: (t) => {
+          const clamped = clampFrameTime(c, t);
+          frameTimes.set(c.id, clamped);
+          frameInput.value = fmtTimestampInput(clamped);
+          audioPreview.seek(c.id, clamped);
+        },
+      });
+      openTimelines.set(c.id, timeline);
+      drawer.prepend(timeline.element);
+
       frameInput.addEventListener('change', () => {
-        frameTimes.set(c.id, clampFrameTime(c, parseTimestampInput(frameInput.value, ranges[0].start)));
+        const clamped = clampFrameTime(c, parseTimestampInput(frameInput.value, ranges[0].start));
+        frameTimes.set(c.id, clamped);
+        timeline.setFrameTime(clamped);
+        audioPreview.seek(c.id, clamped);
       });
       frameInput.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') {
@@ -1220,6 +1513,7 @@ function renderQueue(): void {
 
       (drawer.querySelector('.trim-reset-btn') as HTMLButtonElement).addEventListener('click', () => {
         setRanges(c, [{ start: 0, end: c.durationSec }]);
+        audioPreview.updateClipRanges(c);
         recomputeAndRender();
       });
 
@@ -1228,6 +1522,7 @@ function renderQueue(): void {
 
     queueList.appendChild(row);
   });
+  syncPlaybackUI(audioPreview.getState());
 }
 
 const MATCH_LOUDNESS_KEY = 'cj-match-loudness';
@@ -1240,11 +1535,6 @@ function readMatchLoudnessPref(): boolean {
 }
 matchLoudnessInput.checked = readMatchLoudnessPref();
 
-/** Loudness matching needs audio re-encoding, so it is off in Lossless mode. */
-function matchLoudnessActive(): boolean {
-  return matchLoudnessInput.checked && selectedMode !== 'copy';
-}
-
 const FADE_KEY = 'cj-fade-sec';
 let selectedFade = 0;
 try {
@@ -1252,11 +1542,6 @@ try {
   if ([0, 0.5, 1].includes(v)) selectedFade = v;
 } catch {
   // keep default
-}
-
-/** Fades need every frame re-encoded, so they are off in Lossless mode. */
-function fadeActive(): number {
-  return selectedMode === 'copy' ? 0 : selectedFade;
 }
 
 const INBAND_KEY = 'cj-inband-headers';
@@ -1293,11 +1578,13 @@ function updateInbandControl(): void {
 }
 
 function planOptions(): PlanOptions {
+  const cfg = activeExportConfig();
   return {
-    matchLoudness: matchLoudnessActive(),
-    fadeSec: fadeActive(),
-    inbandHeaders: inbandActive(),
-    container: selectedContainer,
+    matchLoudness: cfg.matchLoudness,
+    audioGain: cfg.mode !== 'copy' && hasCustomAudioGain(clips),
+    fadeSec: cfg.fadeSec,
+    inbandHeaders: cfg.inbandHeaders,
+    container: cfg.container,
   };
 }
 
@@ -1420,6 +1707,7 @@ fileInput.addEventListener('change', async () => {
 
 clearBtn.addEventListener('click', () => {
   if (isBusy) return;
+  audioPreview.stop();
   clips = [];
   compat = null;
   openTrimIds.clear();
@@ -1475,7 +1763,7 @@ function updateProgressUI(p: MixProgress): void {
 
 function finishSuccessUI(usedMode: UsedMode, fileName: string, blob?: Blob, inband = false): void {
   cancelBtn.style.display = 'none';
-  const via = inband ? (selectedContainer === 'mkv' ? ' (in-band headers)' : ' (avc3)') : '';
+  const via = inband ? (activeExportConfig().container === 'mkv' ? ' (in-band headers)' : ' (avc3)') : '';
   jobStatusLabel.textContent = `Completed · ${
     usedMode === 'copy'
       ? `Lossless${via}`
@@ -1545,18 +1833,19 @@ function runMixInWorker(
       reject(new Error(err.message || 'Worker execution failed'));
     });
 
+    const cfg = activeExportConfig();
     const payload: WorkerStartMessage = {
       type: 'start',
       clips: jobClips,
-      mode: selectedMode,
-      container: selectedContainer,
-      targetResolution: selectedResolution,
-      targetFps: selectedFps,
-      quality: selectedQuality,
+      mode: cfg.mode,
+      container: cfg.container,
+      targetResolution: cfg.targetResolution,
+      targetFps: cfg.targetFps,
+      quality: cfg.quality,
       suggestedFileName,
-      matchLoudness: matchLoudnessActive(),
-      fadeSec: fadeActive(),
-      inbandHeaders: inbandActive(),
+      matchLoudness: cfg.matchLoudness,
+      fadeSec: cfg.fadeSec,
+      inbandHeaders: cfg.inbandHeaders,
       saveHandle,
     };
 
@@ -1572,8 +1861,9 @@ mixBtn.addEventListener('click', async () => {
   if (clips.length < 2 || isBusy) return;
 
   // Refuse jobs that can't succeed before the save dialog creates an output file.
+  const cfg = activeExportConfig();
   const jobClips = expandClipRanges(clips);
-  const preflightError = preflightMix(jobClips, selectedMode, analyzeCompatibility(jobClips), planOptions());
+  const preflightError = preflightMix(jobClips, cfg.mode, analyzeCompatibility(jobClips), planOptions());
   if (preflightError) {
     progressBox.classList.add('active');
     jobStatusLabel.textContent = 'Cannot Export';
@@ -1582,6 +1872,17 @@ mixBtn.addEventListener('click', async () => {
     jobError.textContent = preflightError;
     cancelBtn.style.display = 'none';
     downloadFallbackBtn.style.display = 'none';
+    void logEvent({
+      event: 'export_preflight_blocked',
+      level: 'warn',
+      context: {
+        mode: cfg.mode,
+        container: cfg.container,
+        clipCount: clips.length,
+        inbandHeaders: cfg.inbandHeaders,
+        reason: preflightError,
+      },
+    });
     return;
   }
 
@@ -1593,7 +1894,7 @@ mixBtn.addEventListener('click', async () => {
       saveHandle = await window.showSaveFilePicker({
         suggestedName: suggestedFileName,
         types: [
-          selectedContainer === 'mkv'
+          cfg.container === 'mkv'
             ? { description: 'Matroska Video', accept: { 'video/x-matroska': ['.mkv'] } }
             : { description: 'MP4 Video', accept: { 'video/mp4': ['.mp4'] } },
         ],
@@ -1615,6 +1916,7 @@ mixBtn.addEventListener('click', async () => {
   const jobStart = performance.now();
   const totalInputDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
   lastTrackedProgress = null;
+  audioPreview.stop();
   isBusy = true;
   renderQueue();
   await acquireWakeLock();
@@ -1626,17 +1928,26 @@ mixBtn.addEventListener('click', async () => {
   cancelBtn.style.display = 'inline-flex';
   cancelBtn.disabled = false;
 
+  const customGainCount = clips.filter(
+    (c) => c.hasAudio && (Boolean(c.audioMuted) || Math.abs(c.audioGainDb ?? 0) >= 0.05),
+  ).length;
   void logEvent({
     event: 'mix_start',
     context: {
-      mode: selectedMode,
-      container: selectedContainer,
-      resolution: selectedResolution,
-      fps: selectedFps,
-      quality: selectedQuality,
+      uiMode: currentUiMode,
+      mode: cfg.mode,
+      container: cfg.container,
+      resolution: cfg.targetResolution,
+      fps: cfg.targetFps,
+      quality: cfg.quality,
       clipCount: clips.length,
+      totalInputDurationSec: Number(totalInputDur.toFixed(2)),
       canPacketCopy: compat?.canPacketCopy ?? null,
       mismatchedCount: compat?.mismatchedIndices.length ?? 0,
+      matchLoudness: cfg.matchLoudness,
+      audioGainCount: customGainCount,
+      fadeSec: cfg.fadeSec,
+      inbandHeaders: cfg.inbandHeaders,
       hasSaveHandle: Boolean(saveHandle),
       gpu: gpuCaps?.adapterName ?? null,
     },
@@ -1671,7 +1982,7 @@ mixBtn.addEventListener('click', async () => {
         event: 'worker_fallback_warn',
         level: 'warn',
         error: serializeError(workerErr, 'mixWorker'),
-        context: { mode: selectedMode, container: selectedContainer, hasSaveHandle: Boolean(saveHandle) },
+        context: { mode: cfg.mode, container: cfg.container, hasSaveHandle: Boolean(saveHandle) },
       });
       usedWorker = false;
       activeWorker?.terminate();
@@ -1680,15 +1991,15 @@ mixBtn.addEventListener('click', async () => {
       const writableStream = saveHandle ? await saveHandle.createWritable() : null;
       const result = await mixVideos({
         clips: expandClipRanges(clips),
-        mode: selectedMode,
-        container: selectedContainer,
-        targetResolution: selectedResolution,
-        targetFps: selectedFps,
-        quality: selectedQuality,
+        mode: cfg.mode,
+        container: cfg.container,
+        targetResolution: cfg.targetResolution,
+        targetFps: cfg.targetFps,
+        quality: cfg.quality,
         suggestedFileName,
-        matchLoudness: matchLoudnessActive(),
-        fadeSec: fadeActive(),
-        inbandHeaders: inbandActive(),
+        matchLoudness: cfg.matchLoudness,
+        fadeSec: cfg.fadeSec,
+        inbandHeaders: cfg.inbandHeaders,
         writableStream,
         signal: activeAbort.signal,
         onTelemetry: handleMixerTelemetry,
@@ -1715,14 +2026,20 @@ mixBtn.addEventListener('click', async () => {
         bytesWritten,
       },
       context: {
+        uiMode: currentUiMode,
         usedMode,
         usedWorker,
         streamedToDisk,
-        container: selectedContainer,
-        resolution: selectedResolution,
-        fps: selectedFps,
-        quality: selectedQuality,
+        container: cfg.container,
+        resolution: cfg.targetResolution,
+        fps: cfg.targetFps,
+        quality: cfg.quality,
         clipCount: clips.length,
+        segmentCount: segments?.length ?? 0,
+        inbandHeaders: Boolean(inbandHeaders),
+        matchLoudness: cfg.matchLoudness,
+        audioGainCount: customGainCount,
+        fadeSec: cfg.fadeSec,
         totalInputDurationSec: Number(totalInputDur.toFixed(2)),
         gpu: gpuCaps?.adapterName ?? null,
       },
@@ -2009,6 +2326,7 @@ async function runBatch(files: File[]): Promise<void> {
   }
 
   const jobStart = performance.now();
+  audioPreview.stop();
   isBusy = true;
   renderQueue();
   await acquireWakeLock();
@@ -2085,6 +2403,21 @@ async function runBatch(files: File[]): Promise<void> {
         activeWorker = null;
         if (!handle && result.blob) downloadBlob(result.blob, fileName);
         outcomes.push({ name: fileName, ok: true });
+        void logEvent({
+          event: 'batch_item_done',
+          timings: {
+            elapsedSec: Number(result.elapsedSec.toFixed(2)),
+            bytesWritten: result.bytesWritten,
+          },
+          context: {
+            fileName: file.name,
+            usedMode: result.usedMode,
+            streamedToDisk: result.streamedToDisk,
+            inbandHeaders: Boolean(result.inbandHeaders),
+            clipCount: job.clips.length,
+            container: selectedContainer,
+          },
+        });
       } catch (err) {
         activeWorker?.terminate();
         activeWorker = null;
@@ -2179,6 +2512,9 @@ cancelBtn.addEventListener('click', () => {
   activeAbort?.abort();
 });
 
+setupSegmented<UiMode>(uiModeSegmented, (val) => {
+  applyUiMode(val, true);
+});
 setupSegmented<MixMode>(modeSegmented, (val) => {
   selectedMode = val;
   updateModeDescription();
@@ -2211,7 +2547,6 @@ initInstallPrompt();
 updateEnvironmentBadges((gpu) => {
   gpuCaps = gpu;
 });
-updateModeDescription();
-renderQueue();
+applyUiMode(currentUiMode);
 void refreshPinnedBar();
 void offerRestore();

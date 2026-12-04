@@ -9,6 +9,8 @@ export interface SessionEntry {
   trimStart: number;
   trimEnd: number;
   extraRanges?: TrimRange[];
+  audioGainDb?: number;
+  audioMuted?: boolean;
 }
 
 export interface SavedSession {
@@ -25,6 +27,8 @@ export function toSessionEntry(clip: ClipMetadata): SessionEntry {
     trimStart: clip.trimStart,
     trimEnd: clip.trimEnd,
     extraRanges: clip.extraRanges?.map((r) => ({ ...r })),
+    ...(clip.audioGainDb ? { audioGainDb: clip.audioGainDb } : {}),
+    ...(clip.audioMuted ? { audioMuted: true } : {}),
   };
 }
 
@@ -49,6 +53,8 @@ export function applySessionTrim(clip: ClipMetadata, entry: SessionEntry): ClipM
     trimStart: start,
     trimEnd: end,
     extraRanges: extra.length ? extra : undefined,
+    ...(entry.audioGainDb ? { audioGainDb: entry.audioGainDb } : {}),
+    ...(entry.audioMuted ? { audioMuted: true } : {}),
   };
 }
 

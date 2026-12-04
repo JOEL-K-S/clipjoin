@@ -21,7 +21,7 @@ import {
   withInbandParams,
   type InbandParams,
 } from './inband';
-import type { ClipMetadata, MixSegment } from '../types';
+import type { ClipMetadata, MixSegment, TelemetryCallback } from '../types';
 
 /**
  * When set, video packets are still copied untouched but audio is decoded, resampled
@@ -50,6 +50,7 @@ export async function runPacketCopy(
    * and MP4 output uses the 'avc3' sample entry. Off = classic avc1 with one header.
    */
   inband?: { container: 'mp4' | 'mkv' },
+  onTelemetry?: TelemetryCallback,
 ): Promise<MixSegment[]> {
   const refClip = clips[refIndex] ?? clips[0];
   const headInput = new Input({
@@ -112,10 +113,16 @@ export async function runPacketCopy(
   let sentVideoMeta = false;
   let sentAudioMeta = false;
   let lastReportTs = 0;
+  const copyStartMs = performance.now();
+  let totalVideoPackets = 0;
+  let totalAudioPackets = 0;
 
   const segments: MixSegment[] = [];
   for (let i = 0; i < clips.length; i++) {
     throwIfAborted(signal);
+    const clipStartMs = performance.now();
+    let clipVideoPackets = 0;
+    let clipAudioPackets = 0;
     const clip = clips[i];
     const segmentStart = clipOffset;
     const trimStart = Math.max(0, clip.trimStart || 0);
@@ -171,6 +178,8 @@ export async function runPacketCopy(
             !sentVideoMeta && videoDecoderConfig ? { decoderConfig: videoDecoderConfig } : undefined;
           sentVideoMeta = true;
           await videoSource.add(cloned, meta);
+          clipVideoPackets++;
+          totalVideoPackets++;
           const endTs = shiftedTs + pkt.duration;
           if (endTs > maxVideoEnd) maxVideoEnd = endTs;
 
@@ -194,6 +203,8 @@ export async function runPacketCopy(
         const addOwned = async (sample: AudioSample) => {
           try {
             await source.add(sample);
+            clipAudioPackets++;
+            totalAudioPackets++;
             if (sample.timestamp + sample.duration > maxAudioEnd)
               maxAudioEnd = sample.timestamp + sample.duration;
           } finally {
@@ -256,6 +267,8 @@ export async function runPacketCopy(
             !sentAudioMeta && audioDecoderConfig ? { decoderConfig: audioDecoderConfig } : undefined;
           sentAudioMeta = true;
           await audioSource.add(cloned, meta);
+          clipAudioPackets++;
+          totalAudioPackets++;
           const endTs = shiftedTs + pkt.duration;
           if (endTs > maxAudioEnd) maxAudioEnd = endTs;
         }
@@ -264,6 +277,23 @@ export async function runPacketCopy(
       await Promise.all([pumpVideo(), pumpAudio()]);
       clipOffset = Math.max(maxVideoEnd, maxAudioEnd, clipOffset + clipEffDur);
       segments.push({ clipId: clip.id, startSec: segmentStart, endSec: clipOffset });
+      onTelemetry?.({
+        event: 'packet_copy_clip_done',
+        timings: {
+          elapsedMs: Math.round(performance.now() - clipStartMs),
+          videoPackets: clipVideoPackets,
+          audioPackets: clipAudioPackets,
+          durationSec: Number(clipEffDur.toFixed(2)),
+        },
+        context: {
+          clipIndex: i,
+          clipCount: clips.length,
+          clipName: clip.name,
+          inband: Boolean(inbandParams),
+          audioReencoded: Boolean(audioPlan),
+          gain: audioPlan ? Number((audioPlan.gains[i] ?? 1).toFixed(3)) : 1,
+        },
+      });
     } finally {
       input.dispose();
     }
@@ -272,6 +302,20 @@ export async function runPacketCopy(
   videoSource.close();
   audioSource?.close();
   audioSampleSource?.close();
+  onTelemetry?.({
+    event: 'packet_copy_done',
+    timings: {
+      elapsedMs: Math.round(performance.now() - copyStartMs),
+      totalVideoPackets,
+      totalAudioPackets,
+      segmentCount: segments.length,
+    },
+    context: {
+      inband: Boolean(inband),
+      container: inband?.container ?? null,
+      audioReencode: audioPlan ? audioPlan.codec : null,
+    },
+  });
   return segments;
 }
 

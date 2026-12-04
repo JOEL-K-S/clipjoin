@@ -18,7 +18,13 @@ import {
 } from './engine/common';
 import { gainToTarget, measureClipLoudness } from './engine/loudness';
 import { runPacketCopy, type AudioReencodePlan } from './engine/packetCopy';
-import { chooseMixPlan, preflightMix, usesInbandHeaders } from './engine/preflight';
+import {
+  chooseMixPlan,
+  clipGainLinear,
+  hasCustomAudioGain,
+  preflightMix,
+  usesInbandHeaders,
+} from './engine/preflight';
 import { runWebCodecsReencode } from './engine/reencode';
 import type {
   ClipMetadata,
@@ -103,7 +109,8 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   const refClip = clips[compat.referenceIndex] ?? clips[0];
   const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
   try {
-    const planOpts = { matchLoudness, fadeSec, inbandHeaders };
+    const audioGain = hasCustomAudioGain(clips);
+    const planOpts = { matchLoudness, fadeSec, inbandHeaders, audioGain };
     const preflightError = preflightMix(clips, mode, compat, planOpts);
     if (preflightError) throw new Error(preflightError);
     useMode = chooseMixPlan(mode, compat, planOpts);
@@ -119,8 +126,35 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
       const outChannels = (useMode === 'audio' ? audioRef?.channels : refClip.channels) || 2;
       gains = await computeLoudnessGains(clips, compat.referenceIndex, signal, onTelemetry, outChannels);
     }
+    if (audioGain && useMode !== 'copy') {
+      const manual = clips.map((c) => clipGainLinear(c));
+      gains = gains ? gains.map((g, idx) => g * manual[idx]) : manual;
+    }
     audioPlan = useMode === 'audio' ? await buildAudioPlan(clips, refClip, gains) : undefined;
     if (useMode === 'audio' && !audioPlan) useMode = 'copy'; // nothing to re-encode
+
+    onTelemetry?.({
+      event: 'export_plan_selected',
+      timings: {
+        totalDurationSec: Number(totalDuration.toFixed(2)),
+        clipCount: clips.length,
+      },
+      context: {
+        requestedMode: mode,
+        usedMode: useMode,
+        container,
+        inbandHeaders: inband,
+        inbandVideoOk: compat.inbandVideoOk,
+        matchLoudness,
+        audioGain,
+        fadeSec: mode === 'copy' ? 0 : fadeSec,
+        streamedToDisk: Boolean(writableStream),
+        audioReencode: audioPlan ? audioPlan.codec : null,
+        targetResolution,
+        targetFps,
+        quality,
+      },
+    });
   } catch (err) {
     // Nothing has been written yet: release the file so it isn't left open and locked.
     if (writableStream && !writableStream.locked) {
@@ -175,6 +209,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         (pct, stage, processedSec) => emitProgress('copying', pct, stage, processedSec),
         audioPlan,
         inband ? { container } : undefined,
+        onTelemetry,
       );
     } else {
       segments = await runWebCodecsReencode(
@@ -197,7 +232,9 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
 
     throwIfAborted(signal);
     emitProgress('finalizing', 99, 'Writing final index & closing file…', totalDuration);
+    const finalizeStartMs = performance.now();
     await output.finalize();
+    const finalizeMs = Math.round(performance.now() - finalizeStartMs);
 
     // StreamTarget closes writableStream's writer internally during output.finalize().
     // Only close manually if the stream was never locked by StreamTarget.
@@ -206,6 +243,21 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     }
 
     const elapsedSec = (performance.now() - startMs) / 1000;
+    onTelemetry?.({
+      event: 'export_finalize_done',
+      timings: {
+        finalizeMs,
+        elapsedSec: Number(elapsedSec.toFixed(2)),
+        bytesWritten,
+      },
+      context: {
+        usedMode: useMode,
+        container,
+        inbandHeaders: inband,
+        streamedToDisk: Boolean(writableStream),
+        segmentCount: segments.length,
+      },
+    });
     emitProgress('done', 100, `Done in ${elapsedSec.toFixed(1)}s`, totalDuration);
 
     if (target instanceof BufferTarget) {

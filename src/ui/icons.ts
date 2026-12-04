@@ -10,6 +10,12 @@ export const ICONS = {
   close: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8"/></svg>',
   scissors:
     '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="6.5" r="2.2"/><circle cx="6" cy="13.5" r="2.2"/><path d="M8 7.5 16 14M8 12.5 16 6"/></svg>',
+  volume:
+    '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 8h3l4-3.5v11L6.5 12h-3V8Z"/><path d="M13.5 7.2a4 4 0 0 1 0 5.6M15.6 5.2a6.8 6.8 0 0 1 0 9.6"/></svg>',
+  volumeMuted:
+    '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 8h3l4-3.5v11L6.5 12h-3V8Z"/><path d="m13 8 4 4m0-4-4 4"/></svg>',
+  play: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 4.8v10.4L15.5 10 6.5 4.8Z" fill="currentColor" stroke="none"/></svg>',
+  pause: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M6.2 4.8h2.6v10.4H6.2zM11.2 4.8h2.6v10.4h-2.6z" fill="currentColor" stroke="none"/></svg>',
   pin: '<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 3.5 16.5 7.5l-2 2-1.5-.5-3 3 .5 2.5-1.5 1.5-2.5-2.5-3 3-.5-.5 3-3L4.5 10.5l1.5-1.5 2.5.5 3-3-.5-1.5 1.5-1.5Z"/></svg>',
   film: '<svg class="sf empty-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/></svg>',
 };
