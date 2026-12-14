@@ -4,6 +4,8 @@
 
 **ClipJoin — Free Offline Video Merger & Lossless Intro/Outro Joiner.** A **zero-install, preview-free, offline-capable** web application for concatenating multiple videos in exact order (e.g., adding a saved **Intro** and **Outro** to a **2-hour main video**), hosted on **Vercel** with **no Python and no FFmpeg installation required**.
 
+> **Optional format fallback:** if a file's container isn't readable by your browser, ClipJoin can offer (with your consent) to convert it to MP4 using [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm). The ~31 MB core is downloaded only on first use, then cached for offline use. Inputs over 2 GB are not supported. `@ffmpeg/core` is GPL-2.0-or-later licensed.
+
 ## How It Works
 
 - **Preview-Free & Zero Upload**: Reads only container headers lazily via `BlobSource` (`file.slice()`), so 2-hour multi-GB videos load in milliseconds without consuming RAM.

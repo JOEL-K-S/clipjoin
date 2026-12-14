@@ -35,6 +35,11 @@ import {
 } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
+import {
+  FALLBACK_DOWNLOAD_MB,
+  convertWithFfmpeg,
+  isUnsupportedFormatError,
+} from './engine/ffmpegFallback';
 import { applyNamingTemplate, loadProfiles, saveProfiles, type ProfileState } from './profiles';
 import {
   clearPinnedSlot,
@@ -577,6 +582,67 @@ applyPinnedBtn.addEventListener('click', async () => {
   }
 });
 
+/**
+ * Optional fallback for formats this browser cannot read: with the user's consent, convert
+ * each file to MP4 with FFmpeg.wasm (downloaded on demand) and probe the result.
+ * Files that are declined, cancelled or fail are added to `failures`.
+ */
+async function offerFfmpegFallback(
+  files: PendingInputFile[],
+  failures: string[],
+): Promise<ClipMetadata[]> {
+  const names = files.map((f) => f.file.name).join('\n');
+  const ok = confirm(
+    `${files.length} file(s) use a format this browser cannot read:\n${names}\n\n` +
+      `Convert to MP4 on this device with FFmpeg? The first use downloads about ${FALLBACK_DOWNLOAD_MB} MB ` +
+      `(then works offline). Conversion is slower than joining and re-encodes the video.`,
+  );
+  const fail = (name: string, why: string) => failures.push(`${name}: ${why}`);
+  if (!ok) {
+    files.forEach((f) => fail(f.file.name, 'unsupported format (conversion declined)'));
+    return [];
+  }
+
+  const abort = new AbortController();
+  const converted: ClipMetadata[] = [];
+  for (const [n, item] of files.entries()) {
+    if (abort.signal.aborted) {
+      fail(item.file.name, 'conversion cancelled');
+      continue;
+    }
+    const label = `${n + 1}/${files.length}`;
+    const render = (ratio: number | null, stage: string) => {
+      const pct = ratio === null ? '' : ` ${Math.round(ratio * 100)}%`;
+      compatBanner.className = 'callout';
+      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body"><span class="ffmpeg-status"></span> <button type="button" class="ffmpeg-cancel">Cancel</button></div>`;
+      compatBanner.querySelector('.ffmpeg-status')!.textContent = `${stage}${pct} (${label}) ${item.file.name}`;
+      compatBanner.querySelector('.ffmpeg-cancel')!.addEventListener('click', () => abort.abort());
+    };
+    const started = performance.now();
+    try {
+      render(null, 'Preparing…');
+      const file = await convertWithFfmpeg(item.file, { signal: abort.signal, onProgress: render });
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      converted.push(await probeVideoFile(file, id));
+      void logEvent({
+        event: 'ffmpeg_fallback_done',
+        timings: { elapsedMs: Math.round(performance.now() - started), sourceBytes: item.file.size },
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        fail(item.file.name, 'conversion cancelled');
+      } else {
+        fail(item.file.name, err instanceof Error ? err.message : String(err));
+        void logError('ffmpeg_fallback_error', err, 'convertWithFfmpeg', {
+          fileName: item.file.name,
+          fileSize: item.file.size,
+        });
+      }
+    }
+  }
+  return converted;
+}
+
 async function appendPendingFiles(
   items: PendingInputFile[],
   position: 'intro' | 'append' | 'outro',
@@ -585,6 +651,7 @@ async function appendPendingFiles(
   const batchStart = performance.now();
   const probed: ClipMetadata[] = [];
   const failures: string[] = [];
+  const convertible: PendingInputFile[] = [];
 
   compatBanner.className = 'callout';
   compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Inspecting headers for ${items.length} file(s)…</div>`;
@@ -596,7 +663,11 @@ async function appendPendingFiles(
       const meta = await probeVideoFile(item.file, id, item.fileHandle);
       probed.push(meta);
     } catch (err) {
-      failures.push(`${item.file.name}: ${err instanceof Error ? err.message : String(err)}`);
+      if (isUnsupportedFormatError(err)) {
+        convertible.push(item);
+      } else {
+        failures.push(`${item.file.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
       void logError(
         'probe_error',
         err,
@@ -605,6 +676,11 @@ async function appendPendingFiles(
         { probeMs: Math.round(performance.now() - fileStart) },
       );
     }
+  }
+
+  if (convertible.length) {
+    const converted = await offerFfmpegFallback(convertible, failures);
+    probed.push(...converted);
   }
 
   if (failures.length) {
