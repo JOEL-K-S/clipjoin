@@ -14,7 +14,7 @@
   - **Lossless Packet Copy** when clips share matching codecs, resolution, and audio parameters — merges a 2-hour video at disk/stream speed with zero re-encoding.
   - **Hardware WebCodecs Re-encode** when clips have mixed resolutions, FPS, or missing audio tracks.
 - **Saved Default Intro & Outro**: Pin Intro/Outro handles in IndexedDB and apply them in one click.
-- **Per-Clip Start / End Trim**: Set exact start and end timestamps inline without decoding previews.
+- **Per-Clip Start / End Trim**: Set exact start and end timestamps inline. Opening a clip's trim drawer offers an on-demand source preview (play/pause, seek, skips dropped parts); nothing is decoded until you press play.
 - **Quality Presets & Size Estimate**: Choose `Compact`, `Balanced`, or `High` encoding presets with estimated output file size.
 - **Background Web Worker & Screen Wake Lock**: Runs mixing off the main UI thread and keeps the display awake during long exports.
 - **Offline PWA Support**: Once opened from Vercel, the Service Worker precaches the entire app so it runs **100% offline** on any system (Windows, macOS, Linux, ChromeOS).

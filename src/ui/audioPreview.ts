@@ -4,7 +4,7 @@ import type { ClipMetadata, TrimRange } from '../types';
 
 export interface PlaybackState {
   clipId: string | null;
-  status: 'idle' | 'playing' | 'error';
+  status: 'idle' | 'playing' | 'paused' | 'error';
   clipping: boolean;
   errorMessage: string | null;
 }
@@ -70,7 +70,12 @@ export interface AudioPreviewController {
   togglePlay: (clip: ClipMetadata, startSec: number) => Promise<void>;
   stop: () => void;
   setLiveGain: (clip: Pick<ClipMetadata, 'id' | 'hasAudio' | 'audioGainDb' | 'audioMuted'>) => void;
+  /** Pause playback but keep the source loaded so the preview frame stays visible. */
+  pause: () => void;
   seek: (clipId: string, timeSec: number) => void;
+  /** Show the shared video element inside `host`, or hide it again when `null`. */
+  attachTo: (host: HTMLElement | null) => void;
+  getCurrentTime: (clipId: string) => number | null;
   updateClipRanges: (clip: ClipMetadata) => void;
   getState: () => PlaybackState;
 }
@@ -92,6 +97,8 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
   let activeRanges: TrimRange[] = [];
   let rafId = 0;
   let clipHoldUntil = 0;
+  // Bumped on every teardown so a slow load for a replaced clip cannot resume.
+  let loadToken = 0;
 
   let state: PlaybackState = {
     clipId: null,
@@ -105,16 +112,22 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
     callbacks.onStateChange({ ...state });
   };
 
+  const hideEl = () => {
+    if (!mediaEl) return;
+    mediaEl.style.display = 'none';
+    if (mediaEl.parentElement !== document.body) document.body.appendChild(mediaEl);
+  };
+
   const ensureGraph = async () => {
     if (!mediaEl) {
       mediaEl = document.createElement('video');
       mediaEl.preload = 'metadata';
       mediaEl.playsInline = true;
-      mediaEl.style.display = 'none';
-      document.body.appendChild(mediaEl);
+      mediaEl.className = 'trim-preview-video';
+      hideEl();
 
       mediaEl.addEventListener('ended', () => {
-        if (activeClipId) stop();
+        if (activeClipId) pause(true);
       });
       mediaEl.addEventListener('error', () => {
         if (!activeClipId) return;
@@ -124,7 +137,7 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
           clipId: failedId,
           status: 'error',
           clipping: false,
-          errorMessage: 'Browser cannot preview this audio track directly (export still works).',
+          errorMessage: 'Browser cannot preview this clip directly (export still works).',
         });
       });
     }
@@ -148,6 +161,7 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
   };
 
   const teardownSource = () => {
+    loadToken++;
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
@@ -172,6 +186,28 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
     emitState({ clipId: null, status: 'idle', clipping: false, errorMessage: null });
   };
 
+  const pause = (rewind = false) => {
+    if (!activeClipId || !mediaEl) return;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    mediaEl.pause();
+    if (rewind && activeRanges[0]) mediaEl.currentTime = activeRanges[0].start;
+    callbacks.onTimeUpdate(activeClipId, mediaEl.currentTime);
+    emitState({ clipId: activeClipId, status: 'paused', clipping: false, errorMessage: null });
+  };
+
+  const attachTo = (host: HTMLElement | null) => {
+    if (!mediaEl) return;
+    if (!host || !activeClipId) {
+      hideEl();
+      return;
+    }
+    mediaEl.style.display = '';
+    if (mediaEl.parentElement !== host) host.appendChild(mediaEl);
+  };
+
   const tick = () => {
     if (!activeClipId || !mediaEl || mediaEl.paused) return;
     const nowTime = mediaEl.currentTime;
@@ -179,9 +215,8 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
     if (step === 'end') {
       const finalEnd = activeRanges[activeRanges.length - 1]?.end ?? nowTime;
       const doneId = activeClipId;
-      teardownSource();
       callbacks.onTimeUpdate(doneId, finalEnd);
-      emitState({ clipId: null, status: 'idle', clipping: false, errorMessage: null });
+      pause(true);
       return;
     }
     if (step && typeof step === 'object') {
@@ -215,7 +250,11 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
   const seek = (clipId: string, timeSec: number) => {
     if (!mediaEl || activeClipId !== clipId) return;
     mediaEl.currentTime = Math.max(0, timeSec);
+    callbacks.onTimeUpdate(clipId, mediaEl.currentTime);
   };
+
+  const getCurrentTime = (clipId: string) =>
+    mediaEl && activeClipId === clipId ? mediaEl.currentTime : null;
 
   const updateClipRanges = (clip: ClipMetadata) => {
     if (activeClipId !== clip.id) return;
@@ -223,20 +262,34 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
   };
 
   const togglePlay = async (clip: ClipMetadata, startSec: number) => {
-    if (!clip.hasAudio) return;
     if (activeClipId === clip.id && state.status === 'playing') {
-      stop();
+      pause();
+      return;
+    }
+    if (activeClipId === clip.id && state.status === 'paused' && mediaEl?.getAttribute('src')) {
+      const resumeAt = initialPlayTime(mediaEl.currentTime, activeRanges);
+      if (Math.abs(resumeAt - mediaEl.currentTime) > 0.05) mediaEl.currentTime = resumeAt;
+      try {
+        await mediaEl.play();
+      } catch {
+        return;
+      }
+      if (activeClipId !== clip.id) return;
+      emitState({ status: 'playing', errorMessage: null });
+      rafId = requestAnimationFrame(tick);
       return;
     }
 
     teardownSource();
     const myClipId = clip.id;
+    const myToken = loadToken;
     activeClipId = myClipId;
+    emitState({ clipId: myClipId, status: 'paused', clipping: false, errorMessage: null });
     activeRanges = getRanges(clip);
 
     try {
       await ensureGraph();
-      if (activeClipId !== myClipId || !mediaEl || !gainNode || !audioCtx) return;
+      if (myToken !== loadToken || !mediaEl || !gainNode || !audioCtx) return;
 
       objectUrl = URL.createObjectURL(clip.file);
       mediaEl.src = objectUrl;
@@ -265,22 +318,22 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
         }
       });
 
-      if (activeClipId !== myClipId || !mediaEl) return;
+      if (myToken !== loadToken || !mediaEl) return;
       mediaEl.currentTime = Math.min(startAt, mediaEl.duration || startAt);
       await mediaEl.play();
-      if (activeClipId !== myClipId) return;
+      if (myToken !== loadToken) return;
 
       emitState({ clipId: myClipId, status: 'playing', clipping: false, errorMessage: null });
       callbacks.onTimeUpdate(myClipId, mediaEl.currentTime);
       rafId = requestAnimationFrame(tick);
     } catch {
-      if (activeClipId === myClipId) {
+      if (myToken === loadToken) {
         teardownSource();
         emitState({
           clipId: myClipId,
           status: 'error',
           clipping: false,
-          errorMessage: 'Browser cannot preview this audio track directly (export still works).',
+          errorMessage: 'Browser cannot preview this clip directly (export still works).',
         });
       }
     }
@@ -289,6 +342,9 @@ export function createAudioPreviewController(callbacks: AudioPreviewCallbacks): 
   return {
     togglePlay,
     stop,
+    pause: () => pause(),
+    attachTo,
+    getCurrentTime,
     setLiveGain,
     seek,
     updateClipRanges,
