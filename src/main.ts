@@ -338,6 +338,7 @@ async function startCaptionGeneration(clip: ClipMetadata): Promise<void> {
 }
 
 function syncPlaybackUI(ps: PlaybackState): void {
+  let attached = false;
   clipRowEls.forEach((rowEl, clipId) => {
     const isThis = ps.clipId === clipId;
     const playing = isThis && ps.status === 'playing';
@@ -345,20 +346,49 @@ function syncPlaybackUI(ps: PlaybackState): void {
     if (playBtn) {
       playBtn.classList.toggle('is-playing', playing);
       playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
-      playBtn.title = playing ? 'Stop audio preview' : 'Preview clip audio with gain';
+      playBtn.title = playing ? 'Pause audio preview' : 'Preview clip audio with gain';
       playBtn.setAttribute('aria-label', playBtn.title);
     }
     const peakEl = rowEl.querySelector<HTMLElement>('.clip-clipping-badge');
     if (peakEl) {
       peakEl.style.display = playing && ps.clipping ? 'inline-flex' : 'none';
     }
-    const errEl = rowEl.querySelector<HTMLElement>('.clip-preview-err');
-    if (errEl) {
-      const msg = isThis && ps.status === 'error' ? ps.errorMessage : null;
-      errEl.textContent = msg ?? '';
-      errEl.style.display = msg ? 'inline' : 'none';
+    const errMsg = isThis && ps.status === 'error' ? ps.errorMessage : null;
+    rowEl.querySelectorAll<HTMLElement>('.clip-preview-err, .trim-preview-err').forEach((errEl) => {
+      errEl.textContent = errMsg ?? '';
+      errEl.style.display = errMsg ? 'inline' : 'none';
+    });
+
+    const loaded = isThis && (ps.status === 'playing' || ps.status === 'paused');
+    const stage = rowEl.querySelector<HTMLElement>('.trim-preview-stage');
+    if (stage) {
+      if (loaded) {
+        audioPreview.attachTo(stage);
+        attached = true;
+      }
+      stage.classList.toggle('is-loaded', loaded);
     }
+    const bigBtn = rowEl.querySelector<HTMLButtonElement>('.trim-preview-big');
+    if (bigBtn) bigBtn.hidden = playing;
+    const previewBtn = rowEl.querySelector<HTMLButtonElement>('.trim-preview-play');
+    if (previewBtn) {
+      previewBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+      previewBtn.title = playing ? 'Pause preview' : 'Play preview';
+      previewBtn.setAttribute('aria-label', previewBtn.title);
+    }
+    const seekEl = rowEl.querySelector<HTMLInputElement>('.trim-preview-seek');
+    if (seekEl) seekEl.disabled = !loaded;
   });
+  if (!attached) audioPreview.attachTo(null);
+}
+
+function updatePreviewTime(rowEl: HTMLElement | undefined, clipId: string, timeSec: number): void {
+  const clip = clips.find((c) => c.id === clipId);
+  if (!rowEl || !clip) return;
+  const seekEl = rowEl.querySelector<HTMLInputElement>('.trim-preview-seek');
+  if (seekEl && document.activeElement !== seekEl) seekEl.value = String(timeSec);
+  const timeEl = rowEl.querySelector<HTMLElement>('.trim-preview-time');
+  if (timeEl) timeEl.textContent = `${fmtDuration(timeSec)} / ${fmtDuration(clip.durationSec)}`;
 }
 
 const audioPreview = createAudioPreviewController({
@@ -367,6 +397,7 @@ const audioPreview = createAudioPreviewController({
     openTimelines.get(clipId)?.setFrameTime(timeSec);
     openCaptionEditors.get(clipId)?.highlightTime(timeSec);
     const rowEl = clipRowEls.get(clipId);
+    updatePreviewTime(rowEl, clipId, timeSec);
     const frameInput = rowEl?.querySelector<HTMLInputElement>('.trim-frame-input');
     if (frameInput && document.activeElement !== frameInput) {
       frameInput.value = fmtTimestampInput(timeSec);
@@ -1469,6 +1500,7 @@ function renderQueue(): void {
       if (isBusy) return;
       if (openTrimIds.has(c.id)) {
         openTrimIds.delete(c.id);
+        if (audioPreview.getState().clipId === c.id) audioPreview.stop();
       } else {
         openTrimIds.add(c.id);
       }
@@ -1514,7 +1546,20 @@ function renderQueue(): void {
         )
         .join('');
       const canAdd = !isBusy && suggestNextRange(c) !== null;
+      const previewAt = frameTimes.get(c.id) ?? ranges[0].start;
       drawer.innerHTML = `
+        <div class="trim-preview">
+          <div class="trim-preview-stage">
+            <button type="button" class="trim-preview-big" ${dis} title="Play preview" aria-label="Play preview">${ICONS.play}</button>
+          </div>
+          <div class="trim-preview-bar">
+            <button type="button" class="trim-preview-play" ${dis} title="Play preview" aria-label="Play preview">${ICONS.play}</button>
+            <input type="range" class="trim-preview-seek" min="0" max="${c.durationSec}" step="0.05" value="${previewAt}" disabled aria-label="Seek preview of ${escapeHtml(c.name)}" />
+            <span class="trim-preview-time">${fmtDuration(previewAt)} / ${fmtDuration(c.durationSec)}</span>
+          </div>
+          <p class="trim-preview-note">Source preview. Lossless export may start at an earlier keyframe, and fades or final encoding can differ.</p>
+          <span class="trim-preview-err" role="alert" style="display: none;"></span>
+        </div>
         <div class="trim-ranges">${rangeRows}</div>
         ${!showInlineGain ? gainRowHtml : ''}
         <div class="trim-actions">
@@ -1535,6 +1580,17 @@ function renderQueue(): void {
         </div>
       `;
       if (!showInlineGain) bindGainRow(drawer);
+
+      const togglePreview = () => {
+        if (isBusy) return;
+        const startAt = frameTimes.get(c.id) ?? getRanges(c)[0].start;
+        void audioPreview.togglePlay(c, startAt);
+      };
+      drawer.querySelector('.trim-preview-big')?.addEventListener('click', togglePreview);
+      drawer.querySelector('.trim-preview-play')?.addEventListener('click', togglePreview);
+      drawer.querySelector<HTMLInputElement>('.trim-preview-seek')?.addEventListener('input', (ev) => {
+        audioPreview.seek(c.id, Number((ev.target as HTMLInputElement).value));
+      });
 
       const commitTrim = () => {
         const next = Array.from(drawer.querySelectorAll<HTMLDivElement>('.trim-range')).map((el, k) => {
