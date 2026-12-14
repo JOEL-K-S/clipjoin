@@ -40,6 +40,9 @@ function buildProfileLabel(c: ClipMetadata): string {
   return `${codec} ${res} · ${fps} · ${audio}`;
 }
 
+/** Start of the error raised for containers Mediabunny cannot read. */
+export const UNSUPPORTED_FORMAT_PREFIX = 'Unsupported or unreadable media format';
+
 /**
  * Probe video headers lazily via BlobSource without loading multi-GB files into memory
  * and without decoding video frames.
@@ -57,7 +60,7 @@ export async function probeVideoFile(
   try {
     const canRead = await input.canRead();
     if (!canRead) {
-      throw new Error(`Unsupported or unreadable media format: ${file.name}`);
+      throw new Error(`${UNSUPPORTED_FORMAT_PREFIX}: ${file.name}`);
     }
 
     const format = await input.getFormat();

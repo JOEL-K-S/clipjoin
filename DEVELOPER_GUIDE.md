@@ -201,3 +201,7 @@ flowchart LR
 - [ ] **Automated Browser E2E Suite (Playwright):** Synthesize short MP4/MKV fixtures in CI to exercise Worker packet copy, `avc3` joins, `GainNode` UI, mobile `Simple` mode, and `WritableStream` export end-to-end.
 - [ ] **Enable Persistent Vercel Logging Env Vars:** Configure `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `LOGS_ADMIN_TOKEN`, `AXIOM_TOKEN`/`AXIOM_DATASET`, or `ERROR_WEBHOOK_URL` in Vercel for error retention beyond Hobby's ~30-minute runtime log window.
 - [ ] **Multi-Audio Track & Subtitle Preservation:** Extend `runPacketCopy` / `probeVideoFile` beyond primary video/audio tracks for multi-language MKV recordings.
+
+## Optional FFmpeg.wasm fallback
+
+`src/engine/ffmpegFallback.ts` is loaded via dynamic `import()` only when `probeVideoFile` throws an unsupported-format error and the user confirms (see `offerFfmpegFallback` in `src/main.ts`). It mounts the file with WORKERFS, converts to H.264/AAC MP4 using the single-threaded core (no COOP/COEP headers needed), and the result goes through the normal probe/join pipeline. The core is cached at runtime by Workbox (`ffmpeg-core` cache), not precached.
