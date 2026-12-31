@@ -4654,3 +4654,251 @@ body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-strip { margin: 0.8
     animation: none !important;
   }
 }
+
+/* ==========================================================================
+   Focused startup choice: Resume / New project.
+   One full-screen glass surface before anything else — no banners, install
+   prompts or wizard behind it. Works in Easy and Advanced, light and dark.
+   ========================================================================== */
+.resume-gate {
+  --resume-label: #000000;
+  --resume-label-2: rgba(60, 60, 67, 0.78);
+  --resume-glass: rgba(255, 255, 255, 0.58);
+  --resume-glass-strong: rgba(255, 255, 255, 0.78);
+  --resume-border: rgba(0, 0, 0, 0.07);
+  --resume-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8), inset 0 -1px 0 rgba(255, 255, 255, 0.3);
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: grid;
+  place-items: center;
+  padding:
+    max(1rem, env(safe-area-inset-top, 0px))
+    max(1rem, env(safe-area-inset-right, 0px))
+    max(1rem, env(safe-area-inset-bottom, 0px))
+    max(1rem, env(safe-area-inset-left, 0px));
+  overflow-y: auto;
+  background:
+    radial-gradient(42% 38% at 18% 16%, rgba(0, 122, 255, 0.34), transparent 70%),
+    radial-gradient(38% 34% at 84% 12%, rgba(175, 82, 222, 0.3), transparent 70%),
+    radial-gradient(40% 36% at 88% 84%, rgba(255, 45, 85, 0.24), transparent 70%),
+    radial-gradient(44% 40% at 10% 88%, rgba(48, 176, 199, 0.28), transparent 70%),
+    rgba(242, 242, 247, 0.72);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: blur(28px) saturate(180%);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', system-ui, sans-serif;
+  color: var(--resume-label);
+}
+html[data-theme='dark'] .resume-gate {
+  --resume-label: #ffffff;
+  --resume-label-2: rgba(235, 235, 245, 0.74);
+  --resume-glass: rgba(44, 44, 46, 0.55);
+  --resume-glass-strong: rgba(58, 58, 60, 0.68);
+  --resume-border: rgba(255, 255, 255, 0.18);
+  --resume-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  background:
+    radial-gradient(42% 38% at 18% 16%, rgba(10, 132, 255, 0.42), transparent 70%),
+    radial-gradient(38% 34% at 84% 12%, rgba(191, 90, 242, 0.38), transparent 70%),
+    radial-gradient(40% 36% at 88% 84%, rgba(255, 55, 95, 0.3), transparent 70%),
+    radial-gradient(44% 40% at 10% 88%, rgba(64, 200, 224, 0.3), transparent 70%),
+    rgba(0, 0, 0, 0.66);
+}
+.resume-gate[hidden] { display: none !important; }
+body[data-resume-gate='1'] { overflow: hidden; }
+.resume-card {
+  width: min(640px, 100%);
+  margin: auto;
+  padding: clamp(1.6rem, 5vw, 2.6rem);
+  border-radius: 32px;
+  background: var(--resume-glass);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--resume-border);
+  box-shadow: var(--resume-highlight), 0 24px 64px rgba(31, 38, 90, 0.22), 0 4px 16px rgba(31, 38, 90, 0.12);
+  text-align: center;
+  animation: easy-screen-in 0.32s ease both;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .resume-gate { background: #f2f2f7; }
+  html[data-theme='dark'] .resume-gate { background: #000000; }
+  .resume-card { background: #ffffff; }
+  html[data-theme='dark'] .resume-card { background: #1c1c1e; }
+}
+.resume-symbol {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  margin: 0 auto 1.1rem;
+  border-radius: 24px;
+  display: grid;
+  place-items: center;
+  background: var(--resume-glass-strong);
+  border: 1px solid var(--resume-border);
+  box-shadow: var(--resume-highlight);
+  color: #007aff;
+}
+html[data-theme='dark'] .resume-symbol { color: #0a84ff; }
+.resume-symbol-film { width: 40px; height: 40px; }
+.resume-spinner {
+  display: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid rgba(128, 128, 128, 0.28);
+  border-top-color: #007aff;
+  animation: cj-boot-spin 0.75s linear infinite;
+}
+.resume-gate.is-checking .resume-symbol-film,
+.resume-gate.is-restoring .resume-symbol-film { display: none; }
+.resume-gate.is-checking .resume-spinner,
+.resume-gate.is-restoring .resume-spinner { display: block; }
+.resume-kicker {
+  margin: 0 0 0.35rem;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--resume-label-2);
+}
+.resume-title {
+  margin: 0;
+  font-size: clamp(2rem, 6vw, 3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+.resume-message {
+  margin: 0.7rem auto 0;
+  max-width: 44ch;
+  font-size: 17px;
+  line-height: 1.45;
+  color: var(--resume-label-2);
+}
+.resume-summary { margin-top: 1.4rem; }
+.resume-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.55rem;
+}
+.resume-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 40px;
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  background: var(--resume-glass-strong);
+  border: 1px solid var(--resume-border);
+  box-shadow: var(--resume-highlight);
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.resume-pill .sf { width: 18px; height: 18px; }
+.resume-pill.is-format-portrait { color: #af52de; }
+.resume-pill.is-format-landscape { color: #32ade6; }
+.resume-names {
+  margin-top: 0.9rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem;
+}
+.resume-name-chip {
+  max-width: min(240px, 100%);
+  padding: 0.35rem 0.75rem;
+  border-radius: 999px;
+  background: var(--resume-glass-strong);
+  border: 1px solid var(--resume-border);
+  color: var(--resume-label-2);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.resume-actions {
+  margin-top: 1.7rem;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.9rem;
+}
+.resume-actions[hidden] { display: none !important; }
+.resume-choice {
+  appearance: none;
+  cursor: pointer;
+  min-height: 84px;
+  padding: 1rem 1.1rem;
+  border-radius: 24px;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  text-align: left;
+  font-family: inherit;
+  color: var(--resume-label);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+.resume-choice .sf { width: 28px; height: 28px; flex-shrink: 0; }
+.resume-choice-copy { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+.resume-choice-copy strong { font-size: 21px; font-weight: 700; letter-spacing: -0.01em; }
+.resume-choice-copy small { font-size: 14px; font-weight: 600; line-height: 1.3; opacity: 0.82; }
+.resume-choice-primary {
+  border: none;
+  color: #ffffff;
+  background: linear-gradient(180deg, #0a84ff 0%, #007aff 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 12px 30px rgba(0, 122, 255, 0.4);
+}
+.resume-choice-glass {
+  background: var(--resume-glass-strong);
+  border: 1px solid var(--resume-border);
+  box-shadow: var(--resume-highlight);
+}
+.resume-choice:hover:not(:disabled) { transform: translateY(-2px) scale(1.01); }
+.resume-choice:active:not(:disabled) { transform: scale(0.98); }
+.resume-choice:disabled { opacity: 0.5; cursor: not-allowed; }
+.resume-locate-actions { grid-template-columns: 1fr 1fr; }
+.resume-new-link {
+  grid-column: 1 / -1;
+  appearance: none;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  padding: 0.55rem;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  color: #007aff;
+}
+html[data-theme='dark'] .resume-new-link { color: #0a84ff; }
+@media (max-width: 560px) {
+  .resume-actions, .resume-locate-actions { grid-template-columns: 1fr; }
+  .resume-choice { min-height: 72px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .resume-card, .resume-choice { transition: none !important; animation: none !important; }
+  .resume-spinner { animation-duration: 1.6s; }
+}
+
+/* Focus mode is undisturbed: no floating alerts over the focused editor. */
+body[data-ui='simple'][data-easy-focus='1'] .easy-alert-slot { display: none !important; }
+
+/* Checking state is just a spinner over the aurora: if there is no saved
+   project, the gate lifts without ever flashing a prompt card. */
+.resume-gate.is-checking .resume-card {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  animation: none;
+}
+.resume-gate.is-checking .resume-kicker,
+.resume-gate.is-checking .resume-title,
+.resume-gate.is-checking .resume-message { display: none; }
+.resume-gate.is-checking .resume-symbol {
+  margin-bottom: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
