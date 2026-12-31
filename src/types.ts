@@ -56,6 +56,14 @@ export interface ClipMetadata {
   canDecodeVideo: boolean;
   canDecodeAudio: boolean;
   normalizedTargetKey?: string;
+  /**
+   * Original file identity when this clip is an on-device conversion of it
+   * (e.g. Dolby audio fixed to AAC). The converted file has no file handle,
+   * so session resume asks the user to locate the original by this
+   * name/size, then offers the conversion again.
+   */
+  sourceName?: string;
+  sourceSizeBytes?: number;
   /** Per-clip manual audio gain in dB (-24 to +12). Undefined or 0 = unity (0 dB). */
   audioGainDb?: number;
   /** True when the clip's audio track should be silenced during mix. */

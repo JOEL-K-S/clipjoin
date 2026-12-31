@@ -12,6 +12,7 @@ import {
   sanitizeCueText,
   splitCue,
 } from '../captions';
+import { friendlyAudioCodecName } from '../engine/codecHelp';
 import type { CaptionCue, ClipMetadata } from '../types';
 import { ICONS } from './icons';
 
@@ -31,6 +32,8 @@ export interface CaptionEditorOptions {
   onModelChange: (modelId: string) => void;
   onGenerate: (clip: ClipMetadata) => void;
   onCancelGenerate: () => void;
+  /** Convert undecodable (e.g. Dolby) audio to AAC so captions can listen. */
+  onFixAudio?: (clip: ClipMetadata) => void;
   onRefresh: () => void;
   onInlineChange: () => void;
   onSeek: (clip: ClipMetadata, timeSec: number) => void;
@@ -87,7 +90,7 @@ export function mountCaptionEditor(
       : canTranscribe
         ? 'On-device AI · ~40 MB model cached'
         : clip.hasAudio
-          ? 'Audio codec undecodable for speech AI (import .srt/.vtt works)'
+          ? `${friendlyAudioCodecName(clip.audioCodec, clip.audioCodecString)} audio — convert it so captions can listen (import .srt/.vtt works too)`
           : 'Silent clip (import .srt/.vtt works)';
   titleWrap.appendChild(countEl);
   head.appendChild(titleWrap);
@@ -132,6 +135,18 @@ export function mountCaptionEditor(
       genBtn.addEventListener('click', () => opts.onGenerate(clip));
       toolbar.appendChild(genBtn);
     }
+  }
+
+  if (!canTranscribe && clip.hasAudio && opts.onFixAudio) {
+    const fixBtn = document.createElement('button');
+    fixBtn.type = 'button';
+    fixBtn.className = 'btn-secondary btn-compact captions-fix-btn';
+    fixBtn.disabled = opts.isBusy || otherJobRunning;
+    fixBtn.textContent = 'Convert audio';
+    fixBtn.title =
+      'Convert just the audio to AAC on this device (video untouched) so captions, preview and export work';
+    fixBtn.addEventListener('click', () => opts.onFixAudio?.(clip));
+    toolbar.appendChild(fixBtn);
   }
 
   const importInput = document.createElement('input');

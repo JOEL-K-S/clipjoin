@@ -30,6 +30,7 @@ import { exactResolutionForTarget } from './engine/common';
 import {
   chooseMixPlan,
   clipsMatchExactSize,
+  decodeBlockersForPlan,
   describeExportPlan,
   formatGainDb,
   hasCustomAudioGain,
@@ -42,9 +43,18 @@ import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mi
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import {
   FALLBACK_DOWNLOAD_MB,
+  FALLBACK_MAX_INPUT_BYTES,
+  chooseConvertMode,
   convertWithFfmpeg,
   isUnsupportedFormatError,
+  type FfmpegConvertMode,
 } from './engine/ffmpegFallback';
+import {
+  audioFixBadgeLabel,
+  friendlyAudioCodecName,
+  needsAudioFix,
+  needsDecodeFix,
+} from './engine/codecHelp';
 import { applyNamingTemplate, loadProfiles, saveProfiles, type ProfileState } from './profiles';
 import {
   clearPinnedSlot,
@@ -816,19 +826,24 @@ applyPinnedBtn.addEventListener('click', async () => {
   if (isBusy) return;
   const startMs = performance.now();
   try {
+    const added: ClipMetadata[] = [];
     const introLoaded = await loadPinnedSlot('intro', profileState.active);
     if (introLoaded) {
       const id = `pinned-intro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const clip = await probeVideoFile(introLoaded.file, id, introLoaded.fileHandle);
+      added.push(clip);
       clips = [clip, ...clips];
     }
     const outroLoaded = await loadPinnedSlot('outro', profileState.active);
     if (outroLoaded) {
       const id = `pinned-outro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const clip = await probeVideoFile(outroLoaded.file, id, outroLoaded.fileHandle);
+      added.push(clip);
       clips = [...clips, clip];
     }
     recomputeAndRender();
+    // A saved intro/outro can carry Dolby audio too; offer the same fix.
+    await offerDecodeFixInQueue(added, 'add');
     void logEvent({
       event: 'apply_defaults',
       timings: { elapsedMs: Math.round(performance.now() - startMs) },
@@ -901,6 +916,208 @@ async function offerFfmpegFallback(
   return converted;
 }
 
+/* ---- Decode fix: Dolby (ec-3/ac-3) and other undecodable streams ---- */
+
+let decodeFixRunning = false;
+
+type DecodeFixContext = 'add' | 'restore' | 'export' | 'manual' | 'captions';
+
+interface DecodeFixOutcome {
+  converted: number;
+  declined: boolean;
+  cancelled: boolean;
+  failed: string[];
+}
+
+function decodeFixIssue(clip: ClipMetadata): string {
+  if (needsAudioFix(clip)) {
+    return `${clip.name} — ${friendlyAudioCodecName(clip.audioCodec, clip.audioCodecString)} audio`;
+  }
+  return `${clip.name} — video (${clip.videoCodecString ?? clip.videoCodec ?? 'unknown'})`;
+}
+
+/**
+ * Convert one clip so this browser can decode it, preserving everything the
+ * user already did to it: queue position (same id), trim ranges, volume,
+ * captions. Audio-only problems with MP4-safe video copy the video packets
+ * untouched and convert only the audio to AAC; anything else gets the full
+ * H.264 convert. The converted file has no file handle, so the original
+ * name/size are remembered for session resume to locate it again.
+ */
+async function convertClipForDecode(
+  clip: ClipMetadata,
+  abort: AbortController,
+  render: (ratio: number | null, stage: string) => void,
+): Promise<ClipMetadata> {
+  const mode = chooseConvertMode(clip);
+  let modeUsed: FfmpegConvertMode = mode;
+  let retried = false;
+  const started = performance.now();
+  const file = await convertWithFfmpeg(clip.file, {
+    signal: abort.signal,
+    mode,
+    videoCodec: clip.videoCodec,
+    channels: clip.channels,
+    onProgress: render,
+    onModeUsed: (used, wasRetry) => {
+      modeUsed = used;
+      retried = wasRetry;
+    },
+  });
+  const fresh = await probeVideoFile(file, clip.id);
+  if (needsDecodeFix(fresh)) {
+    throw new Error(`The converted copy of ${clip.name} still cannot be decoded by this browser.`);
+  }
+  setRanges(fresh, getRanges(clip));
+  fresh.audioGainDb = clip.audioGainDb;
+  fresh.audioMuted = clip.audioMuted;
+  fresh.captions = clip.captions?.map((c) => ({ ...c }));
+  fresh.sourceName = clip.sourceName ?? clip.name;
+  fresh.sourceSizeBytes = clip.sourceSizeBytes ?? clip.sizeBytes;
+  fresh.fileHandle = undefined;
+  void logEvent({
+    event: 'ffmpeg_decode_fix_done',
+    timings: { elapsedMs: Math.round(performance.now() - started), sourceBytes: clip.sizeBytes },
+    context: {
+      modeUsed,
+      retried,
+      audioCodec: clip.audioCodecString ?? clip.audioCodec,
+      videoCodec: clip.videoCodec,
+      channels: clip.channels,
+    },
+  });
+  return fresh;
+}
+
+/** Swap a converted clip into the queue, invalidating per-file caches. */
+function swapQueueClip(oldClip: ClipMetadata, fresh: ClipMetadata): void {
+  const idx = clips.findIndex((c) => c.id === oldClip.id);
+  if (idx >= 0) clips[idx] = fresh;
+  snapCache.clear();
+  captionErrors.delete(oldClip.id);
+  if (audioPreview.getState().clipId === oldClip.id) audioPreview.stop();
+  const staleUrl = finalPreview.urls.get(oldClip.id);
+  if (staleUrl) {
+    URL.revokeObjectURL(staleUrl);
+    finalPreview.urls.delete(oldClip.id);
+  }
+  finalPreview.failedClipIds.delete(oldClip.id);
+  finalPreview.signature = '';
+  if (finalPreview.currentClipId === oldClip.id) stopFinalPreview();
+}
+
+/**
+ * Offer (with consent) to convert clips this browser cannot decode — the
+ * ec-3 case: probing succeeds, so the unreadable-container fallback never
+ * fires, but preview/captions/re-encode would fail later. Declining keeps
+ * the clip exactly as-is: lossless joining with matching clips still works.
+ */
+async function offerDecodeFix(
+  targets: ClipMetadata[],
+  opts: {
+    context: DecodeFixContext;
+    apply: (oldClip: ClipMetadata, fresh: ClipMetadata) => void;
+  },
+): Promise<DecodeFixOutcome> {
+  const outcome: DecodeFixOutcome = { converted: 0, declined: false, cancelled: false, failed: [] };
+  const unique = [...new Map(targets.filter(needsDecodeFix).map((c) => [c.id, c])).values()];
+  if (unique.length === 0 || decodeFixRunning || isBusy) return outcome;
+
+  const convertible = unique.filter((c) => c.sizeBytes <= FALLBACK_MAX_INPUT_BYTES);
+  const oversized = unique.filter((c) => c.sizeBytes > FALLBACK_MAX_INPUT_BYTES);
+  for (const clip of oversized) {
+    outcome.failed.push(
+      `${clip.name} is larger than 2 GB, which the in-browser converter cannot handle. ` +
+        `Convert its audio to AAC with a desktop tool first.`,
+    );
+  }
+  if (convertible.length === 0) return outcome;
+
+  const audioOnly = convertible.every((c) => needsAudioFix(c) && c.canDecodeVideo);
+  const issues = convertible.map(decodeFixIssue).join('\n');
+  const lead =
+    opts.context === 'export'
+      ? `To make this video, ClipJoin needs to decode:\n${issues}`
+      : opts.context === 'captions'
+        ? `Captions need to listen to audio this browser can't decode:\n${issues}`
+        : `${convertible.length} video(s) use ${audioOnly ? 'audio' : 'a format'} this browser can't decode:\n${issues}`;
+  const ok = confirm(
+    `${lead}\n\n` +
+      (audioOnly
+        ? `Convert just the audio to AAC on this device? The video stays untouched — no quality loss. `
+        : `Convert to MP4 (H.264 + AAC) on this device? `) +
+      `The first use downloads about ${FALLBACK_DOWNLOAD_MB} MB (then works offline), and conversion takes a little while.\n\n` +
+      `If you skip this, the video stays as-is: lossless joining with matching clips can still work, ` +
+      `but preview sound, captions and re-encoding may not.`,
+  );
+  if (!ok) {
+    outcome.declined = true;
+    void logEvent({
+      event: 'ffmpeg_decode_fix_declined',
+      context: { context: opts.context, count: convertible.length },
+    });
+    return outcome;
+  }
+
+  decodeFixRunning = true;
+  const abort = new AbortController();
+  activeAbort = abort;
+  stopFinalPreview();
+  setBusyState(true);
+  renderQueue();
+  try {
+    for (const [n, clip] of convertible.entries()) {
+      if (abort.signal.aborted) {
+        outcome.cancelled = true;
+        break;
+      }
+      const label = `${n + 1}/${convertible.length}`;
+      const render = (ratio: number | null, stage: string) => {
+        const pct = ratio === null ? '' : ` ${Math.round(ratio * 100)}%`;
+        compatBanner.className = 'callout easy-alert';
+        compatBanner.innerHTML = `${ICONS.info}<div class="callout-body"><span class="ffmpeg-status"></span> <button type="button" class="ffmpeg-cancel">Cancel</button></div>`;
+        compatBanner.querySelector('.ffmpeg-status')!.textContent =
+          `${stage}${pct} (${label}) ${clip.name}`;
+        compatBanner
+          .querySelector('.ffmpeg-cancel')!
+          .addEventListener('click', () => abort.abort());
+      };
+      try {
+        render(null, 'Preparing…');
+        const fresh = await convertClipForDecode(clip, abort, render);
+        opts.apply(clip, fresh);
+        outcome.converted++;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          outcome.cancelled = true;
+          break;
+        }
+        outcome.failed.push(
+          `${clip.name}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        void logError('ffmpeg_decode_fix_error', err, 'convertClipForDecode', {
+          audioCodec: clip.audioCodecString ?? clip.audioCodec,
+          videoCodec: clip.videoCodec,
+        });
+      }
+    }
+  } finally {
+    decodeFixRunning = false;
+    if (activeAbort === abort) activeAbort = null;
+    setBusyState(false);
+    recomputeAndRender();
+  }
+  return outcome;
+}
+
+/** Offer the decode fix for clips already in the queue (restore/export/manual). */
+async function offerDecodeFixInQueue(
+  targets: ClipMetadata[],
+  context: DecodeFixContext,
+): Promise<DecodeFixOutcome> {
+  return offerDecodeFix(targets, { context, apply: swapQueueClip });
+}
+
 async function appendPendingFiles(
   items: PendingInputFile[],
   position: 'intro' | 'append' | 'outro',
@@ -941,8 +1158,21 @@ async function appendPendingFiles(
     probed.push(...converted);
   }
 
+  // Clips that probed fine but carry audio/video this browser cannot decode
+  // (Dolby ec-3 is the classic case): offer the on-device conversion now,
+  // so editing, preview, captions and export all work. Declining keeps the
+  // clip as-is for lossless joining.
+  const decodeFix = await offerDecodeFix(probed, {
+    context: 'add',
+    apply: (oldClip, fresh) => {
+      const idx = probed.findIndex((c) => c.id === oldClip.id);
+      if (idx >= 0) probed[idx] = fresh;
+    },
+  });
+  failures.push(...decodeFix.failed);
+
   if (failures.length) {
-    alert(`Some files could not be read:\n${failures.join('\n')}`);
+    alert(`Some files need attention:\n${failures.join('\n')}`);
   }
 
   if (position === 'intro') {
@@ -1347,6 +1577,18 @@ function runNormalizeInWorker(clip: ClipMetadata, reference: ClipMetadata): Prom
 
 async function normalizeClipsByIndices(indices: number[]): Promise<void> {
   if (isBusy || !compat || indices.length === 0) return;
+
+  // Normalizing decodes the clip, so Dolby/undecodable audio gets the
+  // conversion offer first; declined clips are left out of this job.
+  const undecodable = indices
+    .map((idx) => clips[idx])
+    .filter((c): c is ClipMetadata => Boolean(c && needsDecodeFix(c)));
+  if (undecodable.length > 0) {
+    await offerDecodeFixInQueue(undecodable, 'manual');
+    indices = indices.filter((idx) => clips[idx] && !needsDecodeFix(clips[idx]));
+    if (indices.length === 0 || isBusy || !compat) return;
+  }
+
   const reference = clips[compat.referenceIndex];
   if (!reference) return;
 
@@ -1611,7 +1853,14 @@ const finalPreview: FinalPreviewState = {
 
 function finalPreviewSignature(): string {
   return JSON.stringify(
-    clips.map((c) => [c.id, getRanges(c), c.audioGainDb ?? 0, Boolean(c.audioMuted), c.hasAudio]),
+    clips.map((c) => [
+      c.id,
+      c.sizeBytes,
+      getRanges(c),
+      c.audioGainDb ?? 0,
+      Boolean(c.audioMuted),
+      c.hasAudio,
+    ]),
   );
 }
 
@@ -1949,6 +2198,7 @@ function updateEasyWizard(totalDur: number): void {
         <button type="button" class="easy-thumb-main" data-clip="${c.id}" title="Edit ${escapeHtml(c.name)}" aria-label="Edit ${escapeHtml(c.name)}">
           ${thumbHtml(c)}
           <span class="easy-thumb-order">${i + 1}</span>
+          ${needsDecodeFix(c) ? `<span class="easy-thumb-audio-fix" title="${escapeHtml(decodeFixIssue(c))} — convert on this device so preview and export work">${needsAudioFix(c) ? audioFixBadgeLabel(c) : 'Convert'}</span>` : ''}
           <span class="easy-thumb-dur">${fmtDuration(clipTrimmedDuration(c))}</span>
         </button>
         <button type="button" class="easy-thumb-remove" data-remove="${i}" ${isBusy ? 'disabled' : ''} title="Remove" aria-label="Remove ${escapeHtml(c.name)}">${ICONS.close}</button>
@@ -2079,6 +2329,22 @@ function renderQueue(): void {
     const details = compat.reasons.map((r) => `• ${escapeHtml(r)}`).join('<br>');
     compatBanner.className = 'callout warn';
     compatBanner.innerHTML = `${ICONS.warn}<div class="callout-body"><strong>${matchingCount} of ${clips.length} clips match dominant profile</strong> (<em>${escapeHtml(compat.referenceName)}</em>):<br>${details}<br>You can convert mismatched short clips to match settings, or export with hardware WebCodecs re-encoding.</div>`;
+  }
+
+  // Dolby/undecodable clips kept as-is: say plainly whether they block the
+  // current plan, instead of a misleading "Ready" or a raw codec error.
+  const decodeFixClips = clips.filter(needsDecodeFix);
+  if (decodeFixClips.length > 0 && compat) {
+    const cfg = activeExportConfig();
+    const blockers = decodeBlockersForPlan(clips, cfg.mode, compat, planOptions());
+    if (blockers.length > 0) {
+      const names = blockers.map((c) => escapeHtml(decodeFixIssue(c))).join('<br>');
+      compatBanner.className = 'callout warn';
+      compatBanner.innerHTML =
+        `${ICONS.warn}<div class="callout-body"><strong>Audio needs converting first.</strong><br>${names}<br>` +
+        `Tap the <strong>${audioFixBadgeLabel(blockers[0])} · Fix</strong> badge on the clip, or press ` +
+        `${currentUiMode === 'simple' ? 'Merge' : 'Mix'} and convert then — the video stays untouched.</div>`;
+    }
   }
 
   if (clips.length === 0) {
@@ -2232,6 +2498,12 @@ function renderQueue(): void {
     const cueCount = c.captions?.length ?? 0;
     if (cueCount > 0) {
       tags += `<button type="button" class="tag tag-cc clip-cc-badge" title="View or edit ${cueCount} captions">CC · ${cueCount}</button>`;
+    }
+    if (needsDecodeFix(c)) {
+      const issue = needsAudioFix(c)
+        ? `${friendlyAudioCodecName(c.audioCodec, c.audioCodecString)} audio this browser can't decode`
+        : `Video this browser can't decode`;
+      tags += `<button type="button" class="tag tag-audio-fix clip-audio-fix-btn" ${isBusy ? 'disabled' : ''} title="${escapeHtml(issue)}. Convert on this device so preview, captions and re-encoding work. Lossless joining with matching clips still works without converting." aria-label="Convert ${escapeHtml(c.name)} so this browser can decode it">${needsAudioFix(c) ? `${audioFixBadgeLabel(c)} · Fix` : 'Convert'}</button>`;
     }
 
     const cfgMode = activeExportConfig().mode;
@@ -2416,6 +2688,10 @@ function renderQueue(): void {
       row.querySelector('.clip-body')?.addEventListener('click', () => focusClip(c.id));
     }
     row.querySelector('.clip-cc-badge')?.addEventListener('click', toggleTrimDrawer);
+    row.querySelector('.clip-audio-fix-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void offerDecodeFixInQueue([c], 'manual');
+    });
 
     row.querySelector('.up-btn')?.addEventListener('click', () => moveClip(i, -1));
     row.querySelector('.down-btn')?.addEventListener('click', () => moveClip(i, 1));
@@ -2792,6 +3068,9 @@ function renderQueue(): void {
           },
           onCancelGenerate: () => {
             captionAbort?.abort();
+          },
+          onFixAudio: (targetClip) => {
+            void offerDecodeFixInQueue([targetClip], 'captions');
           },
           onRefresh: () => {
             recomputeAndRender();
@@ -3269,10 +3548,37 @@ function runMixInWorker(
 mixBtn.addEventListener('click', async () => {
   if (clips.length < 1 || isBusy) return;
 
-  // Refuse jobs that can't succeed before the save dialog creates an output file.
+  // Dolby/undecodable clips that block this plan: offer the on-device
+  // conversion first, then continue this same export automatically.
+  // A pure lossless copy needs no decoders and is never interrupted.
   const cfg = activeExportConfig();
-  const jobClips = expandClipRanges(clips);
-  const preflightError = preflightMix(jobClips, cfg.mode, analyzeCompatibility(jobClips), planOptions());
+  let jobClips = expandClipRanges(clips);
+  const blockers = decodeBlockersForPlan(
+    clips,
+    cfg.mode,
+    analyzeCompatibility(jobClips),
+    planOptions(),
+  );
+  let decodeFixFailure = '';
+  if (blockers.length > 0) {
+    const outcome = await offerDecodeFixInQueue(blockers, 'export');
+    if (outcome.converted > 0) {
+      jobClips = expandClipRanges(clips);
+    }
+    if (outcome.failed.length > 0) decodeFixFailure = outcome.failed.join('\n');
+    if (clips.length < 1 || isBusy) return;
+  }
+
+  // Refuse jobs that can't succeed before the save dialog creates an output file.
+  const rawPreflightError = preflightMix(
+    jobClips,
+    cfg.mode,
+    analyzeCompatibility(jobClips),
+    planOptions(),
+  );
+  const preflightError = rawPreflightError
+    ? [decodeFixFailure, rawPreflightError].filter(Boolean).join('\n')
+    : null;
   if (preflightError) {
     progressBox.classList.add('active');
     jobStatusLabel.textContent = 'Cannot Export';
@@ -3312,8 +3618,14 @@ mixBtn.addEventListener('click', async () => {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       }
-      void logError('save_picker_error', err, 'showSaveFilePicker');
-      throw err;
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        // The click's user activation expired during a long audio
+        // conversion; fall back to a normal download instead of failing.
+        saveHandle = null;
+      } else {
+        void logError('save_picker_error', err, 'showSaveFilePicker');
+        throw err;
+      }
     }
   }
 
@@ -3960,6 +4272,15 @@ function finishRestore(): void {
   // Persist refreshed metadata (durations, landing screen) right away.
   saveProjectNow();
   void logEvent({ event: 'queue_restored', context: { restored: count, total } });
+  // A restored project can contain Dolby-audio clips (the original file was
+  // located again; any earlier conversion only lived in memory). Offer the
+  // audio fix once, now that the user is back in their project.
+  const restored = slots.filter(
+    (c): c is ClipMetadata => c !== null && clips.some((q) => q.id === c.id),
+  );
+  if (restored.some(needsDecodeFix)) {
+    void offerDecodeFixInQueue(restored, 'restore');
+  }
 }
 
 /*
@@ -4109,12 +4430,14 @@ async function runBatch(files: File[]): Promise<void> {
   try {
     const introSaved = await loadPinnedSlot('intro', profileState.active);
     const outroSaved = await loadPinnedSlot('outro', profileState.active);
-    const intro = introSaved
+    let intro = introSaved
       ? await probeVideoFile(introSaved.file, `batch-intro-${stamp}`, introSaved.fileHandle)
       : null;
-    const outro = outroSaved
+    let outro = outroSaved
       ? await probeVideoFile(outroSaved.file, `batch-outro-${stamp}`, outroSaved.fileHandle)
       : null;
+    // Asked once per batch, the first time a Dolby/undecodable clip blocks a job.
+    let batchDecodeFixChoice: boolean | null = null;
 
     for (let k = 0; k < files.length; k++) {
       if (cancelBtn.disabled) {
@@ -4128,6 +4451,51 @@ async function runBatch(files: File[]): Promise<void> {
       try {
         const main = await probeVideoFile(file, `batch-${stamp}-${k}`);
         const [job] = buildBatchJobs([main], intro, outro);
+
+        // Dolby/undecodable audio in a batch job: ask once, convert on
+        // device (video untouched where possible), reuse a converted
+        // intro/outro for the remaining jobs. Declining leaves the job to
+        // fail with the friendly preflight message below.
+        const blockers = decodeBlockersForPlan(
+          job.clips,
+          selectedMode,
+          analyzeCompatibility(job.clips),
+          planOptions(),
+        );
+        if (blockers.length > 0) {
+          if (batchDecodeFixChoice === null) {
+            batchDecodeFixChoice = confirm(
+              `Some batch videos use audio this browser can't decode (for example Dolby ec-3).\n\n` +
+                `Convert just the audio to AAC on this device when needed? The video stays untouched. ` +
+                `The first use downloads about ${FALLBACK_DOWNLOAD_MB} MB (then works offline).`,
+            );
+          }
+          if (batchDecodeFixChoice) {
+            for (const blocker of blockers) {
+              if (blocker.sizeBytes > FALLBACK_MAX_INPUT_BYTES) continue;
+              const abort = new AbortController();
+              activeAbort = abort;
+              try {
+                const fresh = await convertClipForDecode(blocker, abort, (ratio, stage) => {
+                  const pct = ratio === null ? '' : ` ${Math.round(ratio * 100)}%`;
+                  jobStatusLabel.textContent =
+                    `Batch ${k + 1}/${files.length} · ${stage}${pct} ${blocker.name}`;
+                });
+                const idx = job.clips.findIndex((c) => c.id === blocker.id);
+                if (idx >= 0) job.clips[idx] = fresh;
+                if (intro && blocker.id.startsWith(intro.id)) {
+                  intro = { ...fresh, id: intro.id };
+                }
+                if (outro && blocker.id.startsWith(outro.id)) {
+                  outro = { ...fresh, id: outro.id };
+                }
+              } finally {
+                if (activeAbort === abort) activeAbort = null;
+              }
+            }
+          }
+        }
+
         fileName = uniqueFileName(
           applyNamingTemplate(
             activeProfile().template,
