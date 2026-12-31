@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   defaultUiMode,
+  easyFormatDimensions,
+  resolveEasyFormat,
   resolveExportConfig,
   resolveInitialUiMode,
   type AdvancedExportState,
@@ -36,14 +38,26 @@ describe('viewMode', () => {
     expect(resolveExportConfig('simple', customAdv)).toEqual({
       mode: 'auto',
       container: 'mp4',
-      targetResolution: 'auto',
+      targetResolution: 'landscape-1080',
       targetFps: 'match',
       quality: 'high',
       matchLoudness: false,
       fadeSec: 0,
       inbandHeaders: true,
       embedCaptions: true,
+      forceExactResolution: true,
     });
     expect(resolveExportConfig('advanced', customAdv)).toBe(customAdv);
+  });
+
+  it('maps Easy Portrait/Landscape to exact output sizes', () => {
+    expect(resolveExportConfig('simple', customAdv, 'portrait').targetResolution).toBe('portrait-1080');
+    expect(resolveExportConfig('simple', customAdv, 'landscape').targetResolution).toBe('landscape-1080');
+    expect(easyFormatDimensions('portrait')).toEqual({ width: 1080, height: 1920 });
+    expect(easyFormatDimensions('landscape')).toEqual({ width: 1920, height: 1080 });
+    expect(resolveEasyFormat('portrait')).toBe('portrait');
+    expect(resolveEasyFormat('landscape')).toBe('landscape');
+    expect(resolveEasyFormat(null)).toBe('landscape');
+    expect(resolveEasyFormat('junk')).toBe('landscape');
   });
 });

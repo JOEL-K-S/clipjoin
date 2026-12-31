@@ -24,6 +24,7 @@ export interface WorkerStartMessage {
   fadeSec?: number;
   inbandHeaders?: boolean;
   embedCaptions?: boolean;
+  exactResolution?: { width: number; height: number };
   saveHandle?: FileSystemFileHandle | null;
 }
 
@@ -189,6 +190,7 @@ self.addEventListener(
         fadeSec: msg.fadeSec,
         inbandHeaders: msg.inbandHeaders,
         embedCaptions: msg.embedCaptions,
+        exactResolution: msg.exactResolution,
         writableStream,
         signal: activeController.signal,
         onTelemetry: forwardTelemetry,

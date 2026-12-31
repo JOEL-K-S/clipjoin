@@ -35,3 +35,29 @@ export async function grabFrame(file: File, timeSec: number, format: ThumbnailFo
     input.dispose();
   }
 }
+
+/**
+ * Small preview image for clip cards: one frame, decoded at thumbnail size
+ * (never full resolution), as a JPEG blob. Returns null instead of throwing
+ * when the browser cannot decode the file, so cards can fall back to an icon.
+ */
+export async function grabThumbnail(file: File, timeSec: number): Promise<Blob | null> {
+  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track || !(await track.canDecode())) return null;
+    const first = await track.getFirstTimestamp();
+    const sink = new CanvasSink(track, { poolSize: 1, width: 360 });
+    const wrapped = (await sink.getCanvas(first + Math.max(0, timeSec))) ?? (await sink.getCanvas(first));
+    if (!wrapped) return null;
+    const canvas = wrapped.canvas;
+    if ('convertToBlob' in canvas) return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+    return await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8),
+    );
+  } catch {
+    return null;
+  } finally {
+    input.dispose();
+  }
+}

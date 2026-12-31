@@ -2,7 +2,15 @@ import type { AudioCodec, VideoCodec } from 'mediabunny';
 
 export type MixMode = 'auto' | 'copy' | 'reencode';
 export type OutputContainer = 'mp4' | 'mkv';
-export type TargetResolution = 'auto' | '1080p' | '720p' | '4k';
+export type TargetResolution =
+  | 'auto'
+  | '1080p'
+  | '720p'
+  | '4k'
+  /** Easy mode Portrait: exactly 1080x1920 (9:16). */
+  | 'portrait-1080'
+  /** Easy mode Landscape: exactly 1920x1080 (16:9). */
+  | 'landscape-1080';
 export type TargetFps = 'match' | '24' | '30' | '60' | 'vfr';
 export type QualityPreset = 'compact' | 'balanced' | 'high';
 export type DiffTag = 'Codec' | 'SPS/PPS' | 'Res' | 'FPS' | 'Audio';

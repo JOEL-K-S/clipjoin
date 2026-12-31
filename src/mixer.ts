@@ -22,6 +22,7 @@ import { runPacketCopy, type AudioReencodePlan } from './engine/packetCopy';
 import {
   chooseMixPlan,
   clipGainLinear,
+  clipsMatchExactSize,
   hasCustomAudioGain,
   preflightMix,
   usesInbandHeaders,
@@ -59,6 +60,11 @@ export interface MixOptions {
   inbandHeaders?: boolean;
   /** Embed clip captions as a soft WebVTT subtitle track when present (default true). */
   embedCaptions?: boolean;
+  /**
+   * Easy-mode format guarantee: output must be exactly this size. Auto
+   * re-encodes (contain-fit on black) unless every clip already matches.
+   */
+  exactResolution?: { width: number; height: number };
   writableStream?: FileSystemWritableFileStream | null;
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
@@ -88,6 +94,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     fadeSec = 0,
     inbandHeaders = false,
     embedCaptions = true,
+    exactResolution,
     writableStream,
     signal,
     onProgress,
@@ -115,7 +122,18 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
   try {
     const audioGain = hasCustomAudioGain(clips);
-    const planOpts = { matchLoudness, fadeSec, inbandHeaders, audioGain };
+    const planOpts = {
+      matchLoudness,
+      fadeSec,
+      inbandHeaders,
+      audioGain,
+      exactResolution: exactResolution
+        ? {
+            ...exactResolution,
+            allClipsMatch: clipsMatchExactSize(clips, exactResolution.width, exactResolution.height),
+          }
+        : undefined,
+    };
     const preflightError = preflightMix(clips, mode, compat, planOpts);
     if (preflightError) throw new Error(preflightError);
     useMode = chooseMixPlan(mode, compat, planOpts);
@@ -158,6 +176,9 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         targetResolution,
         targetFps,
         quality,
+        exactResolution: exactResolution
+          ? `${exactResolution.width}x${exactResolution.height}`
+          : null,
       },
     });
   } catch (err) {

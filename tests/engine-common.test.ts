@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   effectiveClipDuration,
+  exactResolutionForTarget,
   makeEven,
   resolveTargetFps,
   resolveTargetResolution,
@@ -23,6 +24,16 @@ describe('engine/common', () => {
       width: 1920,
       height: 1080,
     });
+  });
+
+  it('resolves Easy Portrait/Landscape to exact dimensions regardless of the reference', () => {
+    const ref = makeClip({ width: 640, height: 480 });
+    expect(resolveTargetResolution(ref, 'portrait-1080')).toEqual({ width: 1080, height: 1920 });
+    expect(resolveTargetResolution(ref, 'landscape-1080')).toEqual({ width: 1920, height: 1080 });
+    expect(exactResolutionForTarget('portrait-1080')).toEqual({ width: 1080, height: 1920 });
+    expect(exactResolutionForTarget('landscape-1080')).toEqual({ width: 1920, height: 1080 });
+    expect(exactResolutionForTarget('1080p')).toBeNull();
+    expect(exactResolutionForTarget('auto')).toBeNull();
   });
 
   it('resolves target fps', () => {
