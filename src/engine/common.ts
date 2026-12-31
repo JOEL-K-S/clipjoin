@@ -16,13 +16,28 @@ export function resolveTargetResolution(
   ref: ClipMetadata,
   targetResolution: TargetResolution,
 ): { width: number; height: number } {
-  if (targetResolution === '1080p') return { width: 1920, height: 1080 };
+  if (targetResolution === 'portrait-1080') return { width: 1080, height: 1920 };
+  if (targetResolution === 'landscape-1080' || targetResolution === '1080p') {
+    return { width: 1920, height: 1080 };
+  }
   if (targetResolution === '720p') return { width: 1280, height: 720 };
   if (targetResolution === '4k') return { width: 3840, height: 2160 };
   return {
     width: makeEven(ref.width || 1920),
     height: makeEven(ref.height || 1080),
   };
+}
+
+/**
+ * The guaranteed output size for an Easy-mode format target, or null when the
+ * target is a plain Advanced preset (no exact-size guarantee is promised).
+ */
+export function exactResolutionForTarget(
+  targetResolution: TargetResolution,
+): { width: number; height: number } | null {
+  if (targetResolution === 'portrait-1080') return { width: 1080, height: 1920 };
+  if (targetResolution === 'landscape-1080') return { width: 1920, height: 1080 };
+  return null;
 }
 
 export function resolveTargetFps(ref: ClipMetadata, targetFps: TargetFps): number | null {

@@ -18,13 +18,15 @@ import {
   toSessionEntry,
   type SavedSession,
 } from './session';
-import { grabFrame, thumbnailFileName, type ThumbnailFormat } from './thumbnail';
+import { grabFrame, grabThumbnail, thumbnailFileName, type ThumbnailFormat } from './thumbnail';
 import { createAudioPreviewController, type PlaybackState } from './ui/audioPreview';
 import { createTrimTimeline, type TrimTimelineHandle } from './ui/trimTimeline';
 import { buildBatchJobs, summarizeBatch, uniqueFileName, type BatchOutcome } from './batch';
 import { inbandMismatch } from './engine/inband';
+import { exactResolutionForTarget } from './engine/common';
 import {
   chooseMixPlan,
+  clipsMatchExactSize,
   describeExportPlan,
   formatGainDb,
   hasCustomAudioGain,
@@ -152,12 +154,34 @@ import {
   profileSelect,
   saveProfileBtn,
   uiModeSegmented,
-  easySteps,
+  easyAlertSlot,
+  easyRestoreSlot,
+  formatPortraitBtn,
+  formatLandscapeBtn,
+  formatNextBtn,
+  easyAddBtn,
+  easyAddGrid,
+  easyAddTotal,
+  addBackBtn,
+  addNextBtn,
+  addNextHint,
+  editBackBtn,
+  editNextBtn,
+  editNextHint,
+  mergeBackBtn,
+  easyMergeSummary,
+  easyFormatTitle,
+  easyAddTitle,
+  easyEditTitle,
+  easyMergeTitle,
 } from './ui/dom';
 import {
+  easyFormatDimensions,
+  resolveEasyFormat,
   resolveExportConfig,
   resolveInitialUiMode,
   type AdvancedExportState,
+  type EasyFormat,
   type UiMode,
 } from './ui/viewMode';
 import { updateEnvironmentBadges } from './ui/environment';
@@ -221,21 +245,115 @@ function readInitialUiMode(): UiMode {
 
 let currentUiMode: UiMode = readInitialUiMode();
 
+/* ---- Easy wizard: Format -> Add -> Edit -> Merge (no stages, one job per screen) ---- */
+type EasyScreen = 'format' | 'add' | 'edit' | 'merge';
+let easyScreen: EasyScreen = 'format';
+let focusedClipId: string | null = null;
+
+const EASY_FORMAT_KEY = 'cj-easy-format';
+let selectedEasyFormat: EasyFormat = (() => {
+  try {
+    return resolveEasyFormat(localStorage.getItem(EASY_FORMAT_KEY));
+  } catch {
+    return resolveEasyFormat(null);
+  }
+})();
+
 function activeExportConfig(): AdvancedExportState {
-  return resolveExportConfig(currentUiMode, {
-    mode: selectedMode,
-    container: selectedContainer,
-    targetResolution: selectedResolution,
-    targetFps: selectedFps,
-    quality: selectedQuality,
-    matchLoudness: matchLoudnessInput.checked && selectedMode !== 'copy',
-    fadeSec: selectedMode === 'copy' ? 0 : selectedFade,
-    inbandHeaders: inbandHeadersInput.checked,
-    embedCaptions: embedCaptionsInput.checked,
-  });
+  return resolveExportConfig(
+    currentUiMode,
+    {
+      mode: selectedMode,
+      container: selectedContainer,
+      targetResolution: selectedResolution,
+      targetFps: selectedFps,
+      quality: selectedQuality,
+      matchLoudness: matchLoudnessInput.checked && selectedMode !== 'copy',
+      fadeSec: selectedMode === 'copy' ? 0 : selectedFade,
+      inbandHeaders: inbandHeadersInput.checked,
+      embedCaptions: embedCaptionsInput.checked,
+    },
+    selectedEasyFormat,
+  );
+}
+
+/** Exact output size promised by the active config, or undefined in Advanced. */
+function activeExactResolution(): { width: number; height: number } | undefined {
+  const cfg = activeExportConfig();
+  if (!cfg.forceExactResolution) return undefined;
+  return exactResolutionForTarget(cfg.targetResolution) ?? easyFormatDimensions(selectedEasyFormat);
+}
+
+function setEasyScreen(screen: EasyScreen, focusHeading = true): void {
+  easyScreen = screen;
+  document.documentElement.dataset.easyScreen = screen;
+  document.body.dataset.easyScreen = screen;
+  if (screen !== 'edit') {
+    focusedClipId = null;
+    document.documentElement.dataset.easyFocus = '';
+    document.body.dataset.easyFocus = '';
+  }
+  window.scrollTo({ top: 0 });
+  if (focusHeading && currentUiMode === 'simple') {
+    const title =
+      screen === 'format'
+        ? easyFormatTitle
+        : screen === 'add'
+          ? easyAddTitle
+          : screen === 'edit'
+            ? easyEditTitle
+            : easyMergeTitle;
+    title.focus({ preventScroll: true });
+  }
+  renderQueue();
+}
+
+/** Zoom into one video's editor (trim + audio + captions) on the Edit screen. */
+function focusClip(clipId: string): void {
+  if (isBusy) return;
+  focusedClipId = clipId;
+  openTrimIds.clear();
+  openTrimIds.add(clipId);
+  document.documentElement.dataset.easyFocus = '1';
+  document.body.dataset.easyFocus = '1';
+  renderQueue();
+  clipRowEls.get(clipId)?.querySelector<HTMLButtonElement>('.easy-done-btn')?.focus();
+}
+
+/** Done: zoom back out to the small thumbnails. */
+function unfocusClip(): void {
+  const id = focusedClipId;
+  focusedClipId = null;
+  if (id) {
+    openTrimIds.delete(id);
+    if (audioPreview.getState().clipId === id) audioPreview.stop();
+  }
+  document.documentElement.dataset.easyFocus = '';
+  document.body.dataset.easyFocus = '';
+  renderQueue();
+  if (id) clipRowEls.get(id)?.querySelector<HTMLButtonElement>('.clip-thumb-btn')?.focus();
+}
+
+/*
+ * The compatibility + restore banners live inside the sequence panel, which
+ * Easy hides on some screens. In Easy they move to always-visible slots
+ * (alert pill / Add screen); in Advanced they return to their exact homes.
+ */
+const compatHome = { parent: compatBanner.parentElement, next: compatBanner.nextElementSibling };
+const restoreHome = { parent: restoreBanner.parentElement, next: restoreBanner.nextElementSibling };
+
+function relocateBanners(mode: UiMode): void {
+  if (mode === 'simple') {
+    easyAlertSlot.appendChild(compatBanner);
+    easyRestoreSlot.appendChild(restoreBanner);
+  } else {
+    if (compatHome.parent) compatHome.parent.insertBefore(compatBanner, compatHome.next);
+    if (restoreHome.parent) restoreHome.parent.insertBefore(restoreBanner, restoreHome.next);
+  }
 }
 
 function applyUiMode(mode: UiMode, persist = false): void {
+  const switching = mode !== currentUiMode;
   currentUiMode = mode;
   document.documentElement.dataset.ui = mode;
   document.body.dataset.ui = mode;
@@ -246,7 +364,7 @@ function applyUiMode(mode: UiMode, persist = false): void {
   });
   const mixLabel = mixBtn.querySelector('span');
   if (mixLabel) {
-    mixLabel.textContent = mode === 'simple' ? 'Make my video' : 'Mix & Save Video…';
+    mixLabel.textContent = mode === 'simple' ? 'Merge' : 'Mix & Save Video…';
   }
   if (persist) {
     try {
@@ -254,6 +372,20 @@ function applyUiMode(mode: UiMode, persist = false): void {
     } catch {
       // ignore storage errors
     }
+  }
+  relocateBanners(mode);
+  if (mode === 'simple') {
+    // Land somewhere sensible: busy -> Merge, enough videos -> Edit, else Format.
+    const landing: EasyScreen = isBusy ? 'merge' : clips.length >= 2 ? 'edit' : 'format';
+    if (switching || !document.documentElement.dataset.easyScreen) {
+      easyScreen = landing;
+    }
+    document.documentElement.dataset.easyScreen = easyScreen;
+    document.body.dataset.easyScreen = easyScreen;
+  } else {
+    focusedClipId = null;
+    document.documentElement.dataset.easyFocus = '';
+    document.body.dataset.easyFocus = '';
   }
   snapCache.clear();
   updateModeDescription();
@@ -645,7 +777,7 @@ async function offerFfmpegFallback(
     const label = `${n + 1}/${files.length}`;
     const render = (ratio: number | null, stage: string) => {
       const pct = ratio === null ? '' : ` ${Math.round(ratio * 100)}%`;
-      compatBanner.className = 'callout';
+      compatBanner.className = 'callout easy-alert';
       compatBanner.innerHTML = `${ICONS.info}<div class="callout-body"><span class="ffmpeg-status"></span> <button type="button" class="ffmpeg-cancel">Cancel</button></div>`;
       compatBanner.querySelector('.ffmpeg-status')!.textContent = `${stage}${pct} (${label}) ${item.file.name}`;
       compatBanner.querySelector('.ffmpeg-cancel')!.addEventListener('click', () => abort.abort());
@@ -685,7 +817,7 @@ async function appendPendingFiles(
   const failures: string[] = [];
   const convertible: PendingInputFile[] = [];
 
-  compatBanner.className = 'callout';
+  compatBanner.className = 'callout easy-alert';
   compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Inspecting headers for ${items.length} file(s)…</div>`;
 
   for (const item of items) {
@@ -725,6 +857,9 @@ async function appendPendingFiles(
     clips = [...clips, ...probed];
   }
   recomputeAndRender();
+  if (currentUiMode === 'simple' && easyScreen === 'format' && clips.length > 0) {
+    setEasyScreen('add');
+  }
 
   void logEvent({
     event: 'probe_batch',
@@ -807,7 +942,9 @@ function estimateOutputBytes(): { bytes: number; label: string } {
   const refHeight =
     cfg.targetResolution === '4k'
       ? 2160
-      : cfg.targetResolution === '1080p'
+      : cfg.targetResolution === '1080p' ||
+          cfg.targetResolution === 'landscape-1080' ||
+          cfg.targetResolution === 'portrait-1080'
         ? 1080
         : cfg.targetResolution === '720p'
           ? 720
@@ -858,9 +995,10 @@ function updatePlanBadge(): void {
         : plan.kind === 'audio'
           ? 'Ready — video untouched, sound evened out'
           : 'Ready — ClipJoin will prepare your videos';
+    const dims = easyFormatDimensions(selectedEasyFormat);
     planDetail.textContent =
       plan.kind === 'reencode'
-        ? 'Your videos are in different formats, so ClipJoin will convert them for you automatically.'
+        ? `ClipJoin will fit everything into ${selectedEasyFormat === 'portrait' ? 'Portrait' : 'Landscape'} (${dims.width}×${dims.height}) for you.`
         : 'This is the fastest way, and quality stays exactly as it is.';
     return;
   }
@@ -1250,25 +1388,139 @@ normalizeAllBtn.addEventListener('click', () => {
   void normalizeClipsByIndices(targets);
 });
 
-/**
- * Light up the Easy-mode 3-step guide from the queue state:
- * no videos -> step 1, one video -> step 2, two or more -> step 3.
- */
-function updateEasySteps(): void {
-  const current = clips.length === 0 ? 1 : clips.length === 1 ? 2 : 3;
-  easySteps.querySelectorAll<HTMLLIElement>('.easy-step').forEach((el) => {
-    const step = Number(el.dataset.step);
-    el.classList.toggle('is-done', step < current);
-    el.classList.toggle('is-current', step === current);
-    if (step === current) el.setAttribute('aria-current', 'step');
-    else el.removeAttribute('aria-current');
-    const num = el.querySelector('.easy-step-num');
-    if (num) num.textContent = step < current ? '✓' : String(step);
+/* ---- Easy thumbnails: one small frame per clip, decoded lazily, one at a time ---- */
+const thumbCache = new Map<string, string | 'pending' | null>();
+let thumbQueue: Promise<void> = Promise.resolve();
+
+function thumbnailFor(clip: ClipMetadata): string | null {
+  const cached = thumbCache.get(clip.id);
+  if (cached !== undefined) return cached === 'pending' ? null : cached;
+  if (!clip.canDecodeVideo) {
+    thumbCache.set(clip.id, null);
+    return null;
+  }
+  thumbCache.set(clip.id, 'pending');
+  const at = Math.min(Math.max(0.5, clip.trimStart + 0.5), Math.max(0.5, clip.durationSec - 0.1));
+  thumbQueue = thumbQueue.then(async () => {
+    const blob = await grabThumbnail(clip.file, at);
+    // The clip may have been removed while decoding; don't leak the URL then.
+    if (!clips.some((c) => c.id === clip.id)) {
+      thumbCache.delete(clip.id);
+      return;
+    }
+    thumbCache.set(clip.id, blob ? URL.createObjectURL(blob) : null);
+    if (currentUiMode === 'simple' && !isBusy && !focusedClipId) renderQueue();
   });
+  return null;
+}
+
+function pruneThumbnails(): void {
+  const live = new Set(clips.map((c) => c.id));
+  thumbCache.forEach((url, id) => {
+    if (!live.has(id)) {
+      if (url && url !== 'pending') URL.revokeObjectURL(url);
+      thumbCache.delete(id);
+    }
+  });
+  if (focusedClipId && !live.has(focusedClipId)) {
+    focusedClipId = null;
+    document.documentElement.dataset.easyFocus = '';
+    document.body.dataset.easyFocus = '';
+  }
+}
+
+const THUMB_PLACEHOLDER =
+  '<span class="easy-thumb-fallback" aria-hidden="true"><svg class="sf" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10.5 9.5 4 2.5-4 2.5v-5Z" fill="currentColor" stroke="none"/></svg></span>';
+
+function thumbHtml(clip: ClipMetadata): string {
+  const url = thumbnailFor(clip);
+  return url ? `<img class="easy-thumb-img" src="${url}" alt="" />` : THUMB_PLACEHOLDER;
+}
+
+/**
+ * Keep every Easy screen in sync with the queue: format cards, Add-screen
+ * thumbnails + Next, Edit Next, Merge summary + Back, all from renderQueue.
+ */
+function updateEasyWizard(totalDur: number): void {
+  pruneThumbnails();
+  const ready = clips.length >= 2 && !isBusy;
+
+  for (const [btn, format] of [
+    [formatPortraitBtn, 'portrait'],
+    [formatLandscapeBtn, 'landscape'],
+  ] as const) {
+    const on = selectedEasyFormat === format;
+    btn.classList.toggle('is-selected', on);
+    btn.setAttribute('aria-checked', String(on));
+    btn.disabled = isBusy;
+  }
+  formatNextBtn.disabled = isBusy;
+
+  // Add screen: thumbnails of what's in, big add tile handled by CSS order.
+  easyAddGrid.innerHTML = clips
+    .map(
+      (c, i) => `
+      <div class="easy-thumb-card">
+        <button type="button" class="easy-thumb-main" data-clip="${c.id}" title="Edit ${escapeHtml(c.name)}" aria-label="Edit ${escapeHtml(c.name)}">
+          ${thumbHtml(c)}
+          <span class="easy-thumb-order">${i + 1}</span>
+          <span class="easy-thumb-dur">${fmtDuration(clipTrimmedDuration(c))}</span>
+        </button>
+        <button type="button" class="easy-thumb-remove" data-remove="${i}" ${isBusy ? 'disabled' : ''} title="Remove" aria-label="Remove ${escapeHtml(c.name)}">${ICONS.close}</button>
+      </div>`,
+    )
+    .join('');
+  easyAddGrid.querySelectorAll<HTMLButtonElement>('.easy-thumb-main').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.clip;
+      if (!id || isBusy) return;
+      setEasyScreen('edit', false);
+      focusClip(id);
+    });
+  });
+  easyAddGrid.querySelectorAll<HTMLButtonElement>('.easy-thumb-remove').forEach((btn) => {
+    btn.addEventListener('click', () => removeClip(Number(btn.dataset.remove)));
+  });
+  easyAddBtn.disabled = isBusy;
+  easyAddBtn.classList.toggle('has-clips', clips.length > 0);
+  easyAddTotal.hidden = clips.length === 0;
+  easyAddTotal.innerHTML =
+    clips.length === 0
+      ? ''
+      : `<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v4l2.5 2"/></svg><span>${clips.length} · ${fmtDuration(totalDur)}</span>`;
+  addNextBtn.disabled = !ready;
+  addNextHint.textContent = clips.length >= 2 ? '' : 'Add 2+ videos';
+  addBackBtn.disabled = isBusy;
+
+  // Edit screen.
+  editNextBtn.disabled = !ready;
+  editNextHint.textContent = clips.length >= 2 ? '' : 'Add 2+ videos';
+  editBackBtn.disabled = isBusy;
+
+  // Merge screen: visual sequence, format, length, approx size.
+  const dims = easyFormatDimensions(selectedEasyFormat);
+  const chips = clips
+    .map(
+      (c, i) =>
+        `${i > 0 ? '<span class="easy-join" aria-hidden="true"><svg class="sf" viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11"/></svg></span>' : ''}<span class="easy-merge-chip" title="${escapeHtml(c.name)}">${thumbHtml(c)}<span class="easy-thumb-dur">${fmtDuration(clipTrimmedDuration(c))}</span></span>`,
+    )
+    .join('');
+  easyMergeSummary.innerHTML = `
+    <div class="easy-merge-strip">${chips || THUMB_PLACEHOLDER}</div>
+    <div class="easy-merge-meta">
+      <span class="easy-meta-pill is-format-${selectedEasyFormat}">
+        <span class="format-shape-mini format-shape-mini-${selectedEasyFormat}" aria-hidden="true"></span>
+        ${selectedEasyFormat === 'portrait' ? 'Portrait' : 'Landscape'} ${dims.width}×${dims.height}
+      </span>
+      <span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v4l2.5 2"/></svg>${fmtDuration(totalDur)}</span>
+      ${clips.length >= 2 ? `<span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>${escapeHtml(estimateOutputBytes().label)}</span>` : ''}
+    </div>`;
+  mergeBackBtn.disabled = isBusy;
 }
 
 function renderQueue(): void {
-  updateEasySteps();
+  const wizardTotalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
+  updateEasyWizard(wizardTotalDur);
   const totalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
   const totalSize = clips.reduce((acc, c) => acc + c.sizeBytes, 0);
 
@@ -1294,15 +1546,17 @@ function renderQueue(): void {
   renderProfileBar();
 
   if (currentUiMode === 'simple') {
+    const exact = activeExactResolution();
+    const exactMatch = exact ? clipsMatchExactSize(clips, exact.width, exact.height) : false;
     if (clips.length < 2) {
       compatBanner.className = 'callout';
-      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">${clips.length === 1 ? 'One video added — add at least one more, then you can make your video.' : 'Add at least two videos to get started.'}</div>`;
-    } else if (compat?.canPacketCopy || (compat?.inbandVideoOk && compat?.audioMatches)) {
+      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add 2+ videos</div>`;
+    } else if (exactMatch && (compat?.canPacketCopy || (compat?.inbandVideoOk && compat?.audioMatches))) {
       compatBanner.className = 'callout ok';
-      compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All ${clips.length} videos are ready.</strong> They will join instantly with no quality loss — just tap <strong>Make my video</strong>.</div>`;
+      compatBanner.innerHTML = `${ICONS.check}<div class="callout-body">Ready — no quality loss</div>`;
     } else {
-      compatBanner.className = 'callout';
-      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body"><strong>${clips.length} videos ready.</strong> They are in different formats, so ClipJoin will convert them for you automatically. Just tap <strong>Make my video</strong>.</div>`;
+      compatBanner.className = 'callout ok';
+      compatBanner.innerHTML = `${ICONS.check}<div class="callout-body">Ready</div>`;
     }
   } else if (clips.length < 2) {
     compatBanner.className = 'callout';
@@ -1549,11 +1803,18 @@ function renderQueue(): void {
     const showInlineGain = currentUiMode === 'advanced';
     const trimActive = trimOpen || trimmed || (currentUiMode === 'simple' && hasGain);
 
+    const isFocused = currentUiMode === 'simple' && focusedClipId === c.id;
+    row.classList.toggle('is-focused', isFocused);
     row.innerHTML = `
       <div class="row-leading" title="Drag to reorder">
         ${ICONS.grip}
         <span class="order-badge">${i + 1}</span>
       </div>
+      <button type="button" class="clip-thumb-btn easy-only" ${isBusy ? 'disabled' : ''} title="Edit ${escapeHtml(c.name)}" aria-label="Edit ${escapeHtml(c.name)}">
+        ${thumbHtml(c)}
+        <span class="easy-thumb-dur">${durSpec}</span>
+        ${trimmed ? '<span class="easy-thumb-trimmed" title="Trimmed"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="6.5" r="2.2"/><circle cx="6" cy="13.5" r="2.2"/><path d="M8 7.5 16 14M8 12.5 16 6"/></svg></span>' : ''}
+      </button>
       <div class="clip-body">
         <div class="clip-title-line">
           <span class="clip-name"></span>
@@ -1571,7 +1832,9 @@ function renderQueue(): void {
       <div class="row-controls">
         ${currentUiMode === 'advanced' ? matchButtonHtml : ''}
         ${currentUiMode === 'advanced' ? pinButtonHtml : ''}
-        <button type="button" class="row-icon-btn trim-btn ${trimActive ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim, audio &amp; captions" aria-label="Trim, audio and captions">${ICONS.scissors}</button>
+        ${isFocused
+          ? `<button type="button" class="easy-done-btn" ${isBusy ? 'disabled' : ''} title="Done editing"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10.5 4 4L16 6"/></svg><span>Done</span></button>`
+          : `<button type="button" class="row-icon-btn trim-btn ${trimActive ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim, audio &amp; captions" aria-label="Trim, audio and captions">${ICONS.scissors}</button>`}
         <button type="button" class="row-icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move up" aria-label="Move up">${ICONS.up}</button>
         <button type="button" class="row-icon-btn down-btn" ${i === clips.length - 1 || isBusy ? 'disabled' : ''} title="Move down" aria-label="Move down">${ICONS.down}</button>
         <button type="button" class="row-icon-btn remove rm-btn" ${isBusy ? 'disabled' : ''} title="Remove" aria-label="Remove">${ICONS.close}</button>
@@ -1608,7 +1871,17 @@ function renderQueue(): void {
       }
       renderQueue();
     };
-    row.querySelector('.trim-btn')?.addEventListener('click', toggleTrimDrawer);
+    row.querySelector('.trim-btn')?.addEventListener('click', () => {
+      if (currentUiMode === 'simple') focusClip(c.id);
+      else toggleTrimDrawer();
+    });
+    row.querySelector('.clip-thumb-btn')?.addEventListener('click', () => {
+      if (currentUiMode === 'simple' && !isFocused) focusClip(c.id);
+    });
+    row.querySelector('.easy-done-btn')?.addEventListener('click', unfocusClip);
+    if (currentUiMode === 'simple' && !isFocused) {
+      row.querySelector('.clip-body')?.addEventListener('click', () => focusClip(c.id));
+    }
     row.querySelector('.clip-cc-badge')?.addEventListener('click', toggleTrimDrawer);
 
     row.querySelector('.up-btn')?.addEventListener('click', () => moveClip(i, -1));
@@ -1943,12 +2216,16 @@ function updateEmbedCaptionsControl(): void {
 
 function planOptions(): PlanOptions {
   const cfg = activeExportConfig();
+  const exact = activeExactResolution();
   return {
     matchLoudness: cfg.matchLoudness,
     audioGain: cfg.mode !== 'copy' && hasCustomAudioGain(clips),
     fadeSec: cfg.fadeSec,
     inbandHeaders: cfg.inbandHeaders,
     container: cfg.container,
+    exactResolution: exact
+      ? { ...exact, allClipsMatch: clipsMatchExactSize(clips, exact.width, exact.height) }
+      : undefined,
   };
 }
 
@@ -2065,6 +2342,34 @@ addIntroBtn.addEventListener('click', () => void openPicker('intro'));
 addVideosBtn.addEventListener('click', () => void openPicker('append'));
 addOutroBtn.addEventListener('click', () => void openPicker('outro'));
 
+/* Easy wizard navigation */
+function selectEasyFormat(format: EasyFormat): void {
+  if (isBusy) return;
+  selectedEasyFormat = format;
+  try {
+    localStorage.setItem(EASY_FORMAT_KEY, format);
+  } catch {
+    // choice just isn't remembered
+  }
+  snapCache.clear();
+  renderQueue();
+}
+formatPortraitBtn.addEventListener('click', () => selectEasyFormat('portrait'));
+formatLandscapeBtn.addEventListener('click', () => selectEasyFormat('landscape'));
+formatNextBtn.addEventListener('click', () => setEasyScreen('add'));
+easyAddBtn.addEventListener('click', () => void openPicker('append'));
+addBackBtn.addEventListener('click', () => setEasyScreen('format'));
+addNextBtn.addEventListener('click', () => {
+  if (clips.length >= 2) setEasyScreen('edit');
+});
+editBackBtn.addEventListener('click', () => setEasyScreen('add'));
+editNextBtn.addEventListener('click', () => {
+  if (clips.length >= 2) setEasyScreen('merge');
+});
+mergeBackBtn.addEventListener('click', () => {
+  if (!isBusy) setEasyScreen('edit');
+});
+
 fileInput.addEventListener('change', async () => {
   const items = Array.from(fileInput.files ?? []).map((file) => ({ file }));
   await appendPendingFiles(items, pendingInsertMode);
@@ -2079,8 +2384,12 @@ clearBtn.addEventListener('click', () => {
   clips = [];
   compat = null;
   openTrimIds.clear();
+  focusedClipId = null;
+  document.documentElement.dataset.easyFocus = '';
+  document.body.dataset.easyFocus = '';
   updateModeDescription();
-  renderQueue();
+  if (currentUiMode === 'simple') setEasyScreen('format');
+  else renderQueue();
   onQueueChanged();
 });
 
@@ -2217,6 +2526,7 @@ function runMixInWorker(
       fadeSec: cfg.fadeSec,
       inbandHeaders: cfg.inbandHeaders,
       embedCaptions: cfg.embedCaptions,
+      exactResolution: activeExactResolution(),
       saveHandle,
     };
 
@@ -2385,6 +2695,7 @@ mixBtn.addEventListener('click', async () => {
         fadeSec: cfg.fadeSec,
         inbandHeaders: cfg.inbandHeaders,
         embedCaptions: cfg.embedCaptions,
+        exactResolution: activeExactResolution(),
         writableStream,
         signal: activeAbort.signal,
         onTelemetry: handleMixerTelemetry,
@@ -2529,6 +2840,7 @@ async function offerRestore(): Promise<void> {
   restoreText.textContent = `Pick up where you left off? Last queue: ${describeSession(saved)}.`;
   restoreBtn.textContent = 'Restore';
   restoreBanner.style.display = 'flex';
+  if (currentUiMode === 'simple' && clips.length === 0) setEasyScreen('add', false);
   restoreBtn.onclick = () => void restoreSession(saved);
   restoreDismissBtn.onclick = () => {
     restoreBanner.style.display = 'none';

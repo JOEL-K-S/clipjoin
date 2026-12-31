@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   chooseMixPlan,
   clipGainLinear,
+  clipsMatchExactSize,
   describeExportPlan,
   formatGainDb,
   hasCustomAudioGain,
@@ -168,5 +169,56 @@ describe('per-clip audio gain', () => {
     expect(plan.kind).toBe('audio');
     expect(plan.label).toBe('Lossless video, audio re-encoded');
     expect(plan.detail).toMatch(/per-clip gain/);
+  });
+});
+
+describe('exact-size (Easy Portrait/Landscape) plan logic', () => {
+  const landscape = [makeClip({ name: 'a.mp4' }), makeClip({ name: 'b.mp4', durationSec: 60 })];
+  const portrait = [
+    makeClip({ name: 'a.mp4', width: 1080, height: 1920 }),
+    makeClip({ name: 'b.mp4', width: 1080, height: 1920, durationSec: 60 }),
+  ];
+  const exactLandscape = { width: 1920, height: 1080, allClipsMatch: true };
+  const exactPortraitMiss = { width: 1080, height: 1920, allClipsMatch: false };
+
+  it('detects when every clip already matches the exact size', () => {
+    expect(clipsMatchExactSize(landscape, 1920, 1080)).toBe(true);
+    expect(clipsMatchExactSize(landscape, 1080, 1920)).toBe(false);
+    expect(clipsMatchExactSize(portrait, 1080, 1920)).toBe(true);
+    expect(clipsMatchExactSize([], 1920, 1080)).toBe(false);
+    expect(clipsMatchExactSize([makeClip({ width: null })], 1920, 1080)).toBe(false);
+  });
+
+  it('keeps lossless Auto when clips already match the chosen format', () => {
+    const compat = analyzeCompatibility(landscape);
+    expect(chooseMixPlan('auto', compat, { exactResolution: exactLandscape })).toBe('copy');
+    expect(describeExportPlan('auto', compat, { exactResolution: exactLandscape }).label).toBe(
+      'Instant lossless',
+    );
+  });
+
+  it('forces re-encode in Auto when clips do not match the chosen format', () => {
+    const compat = analyzeCompatibility(landscape);
+    expect(chooseMixPlan('auto', compat, { exactResolution: exactPortraitMiss })).toBe('reencode');
+    const plan = describeExportPlan('auto', compat, { exactResolution: exactPortraitMiss });
+    expect(plan.kind).toBe('reencode');
+    expect(plan.detail).toMatch(/1080×1920/);
+  });
+
+  it('does not change Advanced Lossless behavior', () => {
+    const compat = analyzeCompatibility(landscape);
+    expect(chooseMixPlan('copy', compat, { exactResolution: exactPortraitMiss })).toBe('copy');
+    expect(chooseMixPlan('auto', compat)).toBe('copy');
+  });
+
+  it('preflight requires decodable clips when exact size forces re-encode', () => {
+    const clips = [
+      makeClip({ name: 'a.mp4' }),
+      makeClip({ name: 'phone.mp4', canDecodeVideo: false }),
+    ];
+    const msg = preflightMix(clips, 'auto', analyzeCompatibility(clips), {
+      exactResolution: exactPortraitMiss,
+    });
+    expect(msg).toMatch(/cannot decode video codec .* phone\.mp4/);
   });
 });

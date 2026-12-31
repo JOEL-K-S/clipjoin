@@ -46,6 +46,27 @@ export interface PlanOptions {
   inbandHeaders?: boolean;
   /** Output container; only changes badge wording. */
   container?: 'mp4' | 'mkv';
+  /**
+   * Easy-mode format guarantee: the output must be exactly this size.
+   * When not every clip already is exactly this size, Auto must re-encode
+   * (contain-fit) instead of packet-copying at the clips' native size.
+   * Ignored in Lossless ('copy') mode, like fades — Easy mode never uses it.
+   */
+  exactResolution?: { width: number; height: number; allClipsMatch: boolean };
+}
+
+/** True when every clip is already exactly `width`x`height`. */
+export function clipsMatchExactSize(
+  clips: Array<Pick<ClipMetadata, 'width' | 'height'>>,
+  width: number,
+  height: number,
+): boolean {
+  return clips.length > 0 && clips.every((c) => c.width === width && c.height === height);
+}
+
+/** True when an exact-size guarantee forces a re-encode in Auto mode. */
+export function exactSizeForcesReencode(opts: PlanOptions): boolean {
+  return Boolean(opts.exactResolution && !opts.exactResolution.allClipsMatch);
 }
 
 /** True when the video can be packet-copied, with in-band headers if allowed. */
@@ -78,7 +99,9 @@ export function usesInbandHeaders(
  */
 export function chooseMixPlan(mode: MixMode, compat: CompatibilityReport, opts: PlanOptions = {}): UsedMode {
   if (mode === 'copy') return 'copy';
-  if (mode === 'reencode' || (opts.fadeSec ?? 0) > 0) return 'reencode';
+  if (mode === 'reencode' || (opts.fadeSec ?? 0) > 0 || exactSizeForcesReencode(opts)) {
+    return 'reencode';
+  }
   if (!videoCopyable(compat, opts)) return 'reencode';
   return compat.audioMatches && !opts.matchLoudness && !opts.audioGain ? 'copy' : 'audio';
 }
@@ -170,6 +193,14 @@ export function describeExportPlan(
       kind: 'reencode',
       label: 'Full re-encode',
       detail: `Fades need every frame re-encoded. ${extras}`,
+    };
+  }
+  if (mode === 'auto' && exactSizeForcesReencode(opts) && opts.exactResolution) {
+    const { width, height } = opts.exactResolution;
+    return {
+      kind: 'reencode',
+      label: 'Full re-encode',
+      detail: `Videos will be fitted into exactly ${width}×${height}.${extras ? ` ${extras}` : ''}`,
     };
   }
   const inband = usesInbandHeaders(mode, compat, opts);
