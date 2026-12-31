@@ -188,7 +188,8 @@ flowchart LR
    - `avc3` MP4 joins play reliably in Chrome, Edge, VLC, mpv, and YouTube, whereas Safari, QuickTime, and some legacy TV players handle mid-stream SPS/PPS changes poorly; users targeting those players can uncheck `"In-band headers (avc3)"` in Advanced mode.
 3. **Browser Streaming Limits on Mobile / Firefox / Safari:**
    - `showSaveFilePicker` (`StreamTarget`) streams directly to disk in Chromium desktop; browsers without it fall back to in-memory `BufferTarget` + Blob download (memory-bounded on very large multi-GB files).
-4. **Windows Dual-GPU Laptops (Optimus — Intel/AMD + NVIDIA):**
+4. **Security Headers & CSP Rollout (`vercel.json`):** Enforcing headers ship now (`nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, COOP `same-origin`, HSTS, and a `Permissions-Policy` denying camera/mic/geolocation/etc. while allowing `screen-wake-lock=(self)`). The CSP ships as **Report-Only** first: it allows `'wasm-unsafe-eval'` (ffmpeg.wasm/transformers), `worker-src 'self' blob:`, blob: media, and Hugging Face hosts for caption-model downloads, plus a sha256 hash for the inline boot script in `index.html` (recompute the hash if that script changes, or externalize it). Before enforcing, exercise export, ffmpeg fallback, captions, and PWA install on the deployed preview and check the browser console for CSP violations (no report endpoint is configured); tighten, then rename the header to `Content-Security-Policy`. Note `style-src` still needs `'unsafe-inline'` for inline style attributes/elements.
+5. **Windows Dual-GPU Laptops (Optimus — Intel/AMD + NVIDIA):**
    - Browser JS cannot override Windows GPU assignment for Chromium's WebCodecs process; users must assign **High Performance (NVIDIA)** to their browser in Windows Display → Graphics settings and restart the browser.
 
 ---
