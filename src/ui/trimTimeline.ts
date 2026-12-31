@@ -1,6 +1,6 @@
 import { MIN_RANGE_SEC } from '../trimRanges';
 import type { TrimRange } from '../types';
-import { fmtDuration, fmtTimestampInput } from './format';
+import { fmtTimestampInput } from './format';
 
 /** Clamp a timestamp to [0, durationSec] as a percentage [0, 100]. */
 export function timeToPercent(timeSec: number, durationSec: number): number {
@@ -73,12 +73,31 @@ export function scaleDragDeltaSec(
   return (deltaPx / rectWidth) * durationSec * factor;
 }
 
+/**
+ * Dimmed (trimmed-away) spans between kept ranges, as [fromSec, toSec] pairs.
+ * Final Cut Pro darkens everything outside the selection; the kept region
+ * stays bright inside its yellow outline.
+ */
+export function dimmedSpans(ranges: TrimRange[], durationSec: number): Array<[number, number]> {
+  const safeDur = Math.max(0, durationSec || 0);
+  const spans: Array<[number, number]> = [];
+  let cursor = 0;
+  for (const r of ranges) {
+    if (r.start > cursor) spans.push([cursor, Math.min(r.start, safeDur)]);
+    cursor = Math.max(cursor, r.end);
+  }
+  if (cursor < safeDur) spans.push([cursor, safeDur]);
+  return spans.filter(([a, b]) => b - a > 0.001);
+}
+
 export interface TrimTimelineOptions {
   durationSec: number;
   ranges: TrimRange[];
   snappedStarts: number[] | null;
   frameTime: number;
   disabled?: boolean;
+  /** One decoded frame repeated along the lane, FCP filmstrip style (optional). */
+  filmstripUrl?: string | null;
   onLiveChange: (ranges: TrimRange[], changedIndex: number, edge: 'start' | 'end') => void;
   onCommit: (ranges: TrimRange[]) => void;
   onFrameTimeChange: (timeSec: number) => void;
@@ -87,50 +106,58 @@ export interface TrimTimelineOptions {
 export interface TrimTimelineHandle {
   element: HTMLElement;
   setFrameTime: (timeSec: number) => void;
+  /** Structural change (add/remove part, reset, typed input) without rebuilding the editor. */
+  setRanges: (ranges: TrimRange[]) => void;
+  /** Async keyframe-snap result; touches only the snap layer, never handles/focus. */
+  setSnappedStarts: (starts: number[] | null) => void;
+  setFilmstrip: (url: string | null) => void;
 }
 
 interface SegmentDom {
   fill: HTMLDivElement;
   startHandle: HTMLButtonElement;
   endHandle: HTMLButtonElement;
-  snapBridge: HTMLDivElement | null;
-  snapTick: HTMLDivElement | null;
+  startLabel: HTMLSpanElement;
+  endLabel: HTMLSpanElement;
 }
 
 /**
- * Interactive timeline bar for a clip's kept trim ranges, keyframe-snapped cuts,
- * and clickable Frame-at playhead line. Updates DOM styles directly during drag so
- * parent queue re-renders never steal pointer capture.
+ * Final Cut Pro-style trim timeline: filmstrip lane, kept region bright inside
+ * a yellow selection outline with chunky grip handles, trimmed-away regions
+ * dimmed, white playhead, in/out timecode labels under the handles.
+ *
+ * Layout stability is a design goal: the lane and label row have fixed
+ * heights, labels are absolutely positioned in a reserved row, and drags
+ * update styles in place — nothing here can change the editor's height or
+ * steal pointer capture/focus mid-trim.
  */
 export function createTrimTimeline(opts: TrimTimelineOptions): TrimTimelineHandle {
   const safeDur = Math.max(MIN_RANGE_SEC, opts.durationSec || 0);
   let liveRanges = opts.ranges.map((r) => ({ ...r }));
+  let snappedStarts = opts.snappedStarts;
   let currentFrameTime = Math.min(safeDur, Math.max(0, opts.frameTime));
+  let isDragging = false;
 
   const root = document.createElement('div');
   root.className = `trim-timeline${opts.disabled ? ' is-disabled' : ''}`;
 
-  const head = document.createElement('div');
-  head.className = 'trim-timeline-head';
-  const startAxis = document.createElement('span');
-  startAxis.textContent = '00:00:00';
-  const readout = document.createElement('span');
-  readout.className = 'trim-timeline-readout';
-  readout.textContent = `Line ${fmtTimestampInput(currentFrameTime)}`;
-  const endAxis = document.createElement('span');
-  endAxis.textContent = fmtDuration(opts.durationSec);
-  head.append(startAxis, readout, endAxis);
-
   const track = document.createElement('div');
   track.className = 'trim-timeline-track';
+  track.tabIndex = opts.disabled ? -1 : 0;
+  track.setAttribute('role', 'slider');
+  track.setAttribute('aria-label', 'Playhead. Arrow keys move frame by frame.');
+  track.setAttribute('aria-valuemin', '0');
+  track.setAttribute('aria-valuemax', String(safeDur));
 
-  // Subtle quarter-duration reference ticks along the rail.
-  for (const pct of [25, 50, 75]) {
-    const tick = document.createElement('div');
-    tick.className = 'trim-tl-grid-tick';
-    tick.style.left = `${pct}%`;
-    track.appendChild(tick);
-  }
+  const filmstrip = document.createElement('div');
+  filmstrip.className = 'trim-tl-filmstrip';
+  const dimLayer = document.createElement('div');
+  dimLayer.className = 'trim-tl-dim-layer';
+  const snapLayer = document.createElement('div');
+  snapLayer.className = 'trim-tl-snap-layer';
+  const segmentLayer = document.createElement('div');
+  segmentLayer.className = 'trim-tl-segment-layer';
+  track.append(filmstrip, dimLayer, snapLayer, segmentLayer);
 
   const hoverLine = document.createElement('div');
   hoverLine.className = 'trim-tl-hover';
@@ -138,23 +165,67 @@ export function createTrimTimeline(opts: TrimTimelineOptions): TrimTimelineHandl
   const tooltip = document.createElement('div');
   tooltip.className = 'trim-tl-tooltip';
   tooltip.style.display = 'none';
-  track.append(hoverLine, tooltip);
 
   const playhead = document.createElement('div');
   playhead.className = 'trim-tl-playhead';
-  playhead.title = 'Current Frame at position (click or drag line)';
-  track.appendChild(playhead);
+  playhead.title = 'Playhead — click or drag on the timeline to scrub';
+  track.append(hoverLine, playhead, tooltip);
 
-  const segmentDoms: SegmentDom[] = [];
-  let isDragging = false;
+  // Reserved fixed-height row: in/out labels live here so they can never
+  // push the layout around while values change.
+  const labelRow = document.createElement('div');
+  labelRow.className = 'trim-tl-labels';
+  labelRow.setAttribute('aria-hidden', 'true');
+
+  const setFilmstrip = (url: string | null) => {
+    filmstrip.style.backgroundImage = url ? `url("${url}")` : '';
+    filmstrip.classList.toggle('has-frames', Boolean(url));
+  };
+  setFilmstrip(opts.filmstripUrl ?? null);
 
   const updatePlayheadDom = (t: number) => {
     currentFrameTime = Math.min(safeDur, Math.max(0, t));
     playhead.style.left = `${timeToPercent(currentFrameTime, safeDur)}%`;
-    if (!isDragging) {
-      readout.textContent = `Line ${fmtTimestampInput(currentFrameTime)}`;
-    }
+    track.setAttribute('aria-valuenow', String(Math.round(currentFrameTime * 10) / 10));
+    track.setAttribute('aria-valuetext', fmtTimestampInput(currentFrameTime));
   };
+
+  const labelLeft = (pct: number) => `clamp(26px, ${pct}%, calc(100% - 26px))`;
+
+  const syncDimLayer = () => {
+    const spans = dimmedSpans(liveRanges, safeDur);
+    while (dimLayer.children.length > spans.length) dimLayer.lastElementChild?.remove();
+    spans.forEach(([from, to], idx) => {
+      let el = dimLayer.children[idx] as HTMLDivElement | undefined;
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'trim-tl-dim';
+        dimLayer.appendChild(el);
+      }
+      el.style.left = `${timeToPercent(from, safeDur)}%`;
+      el.style.width = `${Math.max(0, timeToPercent(to, safeDur) - timeToPercent(from, safeDur))}%`;
+    });
+  };
+
+  const syncSnapLayer = () => {
+    snapLayer.innerHTML = '';
+    liveRanges.forEach((r, k) => {
+      const snapped = snappedStarts?.[k];
+      if (snapped === undefined || r.start - snapped <= 0.05) return;
+      const bridge = document.createElement('div');
+      bridge.className = 'trim-tl-snap-bridge';
+      bridge.title = `Lossless cut starts at ${fmtTimestampInput(snapped)} (nearest keyframe)`;
+      bridge.style.left = `${timeToPercent(snapped, safeDur)}%`;
+      bridge.style.width = `${Math.max(0, timeToPercent(r.start, safeDur) - timeToPercent(snapped, safeDur))}%`;
+      const tick = document.createElement('div');
+      tick.className = 'trim-tl-snap-tick';
+      tick.title = bridge.title;
+      tick.style.left = `${timeToPercent(snapped, safeDur)}%`;
+      snapLayer.append(bridge, tick);
+    });
+  };
+
+  let segmentDoms: SegmentDom[] = [];
 
   const syncSegmentDom = (k: number) => {
     const dom = segmentDoms[k];
@@ -162,36 +233,34 @@ export function createTrimTimeline(opts: TrimTimelineOptions): TrimTimelineHandl
     if (!dom || !r) return;
     const leftPct = timeToPercent(r.start, safeDur);
     const rightPct = timeToPercent(r.end, safeDur);
-    const widthPct = Math.max(0, rightPct - leftPct);
 
     dom.fill.style.left = `${leftPct}%`;
-    dom.fill.style.width = `${widthPct}%`;
+    dom.fill.style.width = `${Math.max(0, rightPct - leftPct)}%`;
     dom.startHandle.style.left = `${leftPct}%`;
     dom.endHandle.style.left = `${rightPct}%`;
+    dom.startLabel.style.left = labelLeft(leftPct);
+    dom.endLabel.style.left = labelLeft(rightPct);
+    dom.startLabel.textContent = fmtTimestampInput(r.start);
+    dom.endLabel.textContent = fmtTimestampInput(r.end);
 
     const bounds = dragRangeBounds(liveRanges, k, safeDur);
     dom.startHandle.setAttribute('aria-valuemin', String(bounds.minStart));
     dom.startHandle.setAttribute('aria-valuemax', String(Math.max(bounds.minStart, r.end - MIN_RANGE_SEC)));
     dom.startHandle.setAttribute('aria-valuenow', String(r.start));
+    dom.startHandle.setAttribute('aria-valuetext', fmtTimestampInput(r.start));
     dom.startHandle.title = `Part ${k + 1} start: ${fmtTimestampInput(r.start)}`;
 
     dom.endHandle.setAttribute('aria-valuemin', String(Math.min(bounds.maxEnd, r.start + MIN_RANGE_SEC)));
     dom.endHandle.setAttribute('aria-valuemax', String(bounds.maxEnd));
     dom.endHandle.setAttribute('aria-valuenow', String(r.end));
+    dom.endHandle.setAttribute('aria-valuetext', fmtTimestampInput(r.end));
     dom.endHandle.title = `Part ${k + 1} end: ${fmtTimestampInput(r.end)}`;
+  };
 
-    const snapped = opts.snappedStarts?.[k];
-    if (dom.snapBridge && dom.snapTick && snapped !== undefined) {
-      const visible = r.start - snapped > 0.05;
-      dom.snapBridge.style.display = visible ? 'block' : 'none';
-      dom.snapTick.style.display = visible ? 'block' : 'none';
-      if (visible) {
-        const snapPct = timeToPercent(snapped, safeDur);
-        dom.snapBridge.style.left = `${snapPct}%`;
-        dom.snapBridge.style.width = `${Math.max(0, leftPct - snapPct)}%`;
-        dom.snapTick.style.left = `${snapPct}%`;
-      }
-    }
+  const syncAll = () => {
+    liveRanges.forEach((_, k) => syncSegmentDom(k));
+    syncDimLayer();
+    syncSnapLayer();
   };
 
   const showTooltipAt = (timeSec: number, prefix = '') => {
@@ -199,117 +268,139 @@ export function createTrimTimeline(opts: TrimTimelineOptions): TrimTimelineHandl
     hoverLine.style.display = 'block';
     hoverLine.style.left = `${pct}%`;
     tooltip.style.display = 'block';
-    tooltip.style.left = `${Math.min(94, Math.max(6, pct))}%`;
+    tooltip.style.left = `clamp(44px, ${pct}%, calc(100% - 44px))`;
     tooltip.textContent = `${prefix}${fmtTimestampInput(timeSec)}`;
-    readout.textContent = `${prefix}${fmtTimestampInput(timeSec)}`;
   };
 
   const hideTooltip = () => {
     if (isDragging) return;
     hoverLine.style.display = 'none';
     tooltip.style.display = 'none';
-    readout.textContent = `Line ${fmtTimestampInput(currentFrameTime)}`;
   };
 
-  liveRanges.forEach((r, k) => {
-    const snapTime = opts.snappedStarts?.[k];
-    let snapBridge: HTMLDivElement | null = null;
-    let snapTick: HTMLDivElement | null = null;
-    if (snapTime !== undefined && r.start - snapTime > 0.05) {
-      snapBridge = document.createElement('div');
-      snapBridge.className = 'trim-tl-snap-bridge';
-      snapBridge.title = `Lossless cut starts at ${fmtTimestampInput(snapTime)} (nearest keyframe)`;
-      snapTick = document.createElement('div');
-      snapTick.className = 'trim-tl-snap-tick';
-      snapTick.title = snapBridge.title;
-      track.append(snapBridge, snapTick);
-    }
+  const buildSegments = () => {
+    segmentLayer.innerHTML = '';
+    labelRow.innerHTML = '';
+    segmentDoms = liveRanges.map((r, k) => {
+      const fill = document.createElement('div');
+      fill.className = 'trim-tl-segment';
+      if (liveRanges.length > 1) {
+        const badge = document.createElement('span');
+        badge.className = 'trim-tl-seg-label';
+        badge.textContent = `${k + 1}`;
+        fill.appendChild(badge);
+      }
+      segmentLayer.appendChild(fill);
 
-    const fill = document.createElement('div');
-    fill.className = 'trim-tl-segment';
-    if (liveRanges.length > 1) {
-      const badge = document.createElement('span');
-      badge.className = 'trim-tl-seg-label';
-      badge.textContent = `P${k + 1}`;
-      fill.appendChild(badge);
-    }
-    track.appendChild(fill);
+      const makeHandle = (edge: 'start' | 'end'): HTMLButtonElement => {
+        const handle = document.createElement('button');
+        handle.type = 'button';
+        handle.className = `trim-tl-handle is-${edge}`;
+        handle.dataset.handle = `${k}:${edge}`;
+        handle.disabled = Boolean(opts.disabled);
+        handle.setAttribute('role', 'slider');
+        handle.setAttribute(
+          'aria-label',
+          liveRanges.length > 1 ? `Part ${k + 1} ${edge}` : edge === 'start' ? 'Trim start' : 'Trim end',
+        );
+        const grip = document.createElement('span');
+        grip.className = 'trim-tl-grip';
+        grip.setAttribute('aria-hidden', 'true');
+        handle.appendChild(grip);
 
-    const makeHandle = (edge: 'start' | 'end'): HTMLButtonElement => {
-      const handle = document.createElement('button');
-      handle.type = 'button';
-      handle.className = `trim-tl-handle is-${edge}`;
-      handle.dataset.handle = `${k}:${edge}`;
-      handle.disabled = Boolean(opts.disabled);
-      handle.setAttribute('role', 'slider');
-      handle.setAttribute('aria-label', `Part ${k + 1} ${edge}`);
+        handle.addEventListener('pointerdown', (ev) => {
+          if (opts.disabled || ev.button !== 0) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          handle.focus({ preventScroll: true });
 
-      handle.addEventListener('pointerdown', (ev) => {
-        if (opts.disabled || ev.button !== 0) return;
-        ev.preventDefault();
-        ev.stopPropagation();
+          isDragging = true;
+          handle.classList.add('is-dragging');
+          handle.setPointerCapture(ev.pointerId);
 
-        isDragging = true;
-        handle.classList.add('is-dragging');
-        handle.setPointerCapture(ev.pointerId);
-
-        const rect = track.getBoundingClientRect();
-        let lastX = ev.clientX;
-        let rawTime = liveRanges[k][edge];
-        showTooltipAt(rawTime, `P${k + 1} ${edge === 'start' ? 'Start' : 'End'} `);
-
-        const onMove = (moveEv: PointerEvent) => {
-          const dx = moveEv.clientX - lastX;
-          lastX = moveEv.clientX;
-          const delta = scaleDragDeltaSec(dx, rect.width, safeDur, moveEv.shiftKey);
-          rawTime = Math.min(safeDur, Math.max(0, rawTime + delta));
-          const next = clampDraggedTime(liveRanges, k, edge, rawTime, safeDur);
-          liveRanges = next;
-          // Keep rawTime synced to the clamped boundary so reversing direction responds at once.
-          rawTime = liveRanges[k][edge];
-          syncSegmentDom(k);
-          showTooltipAt(rawTime, `P${k + 1} ${edge === 'start' ? 'Start' : 'End'} `);
+          const rect = track.getBoundingClientRect();
+          let lastX = ev.clientX;
+          let rawTime = liveRanges[k][edge];
+          const prefix = liveRanges.length > 1 ? `Part ${k + 1} ${edge} ` : edge === 'start' ? 'Start ' : 'End ';
+          showTooltipAt(rawTime, prefix);
+          // Preview frame follows the dragged edge from the first moment.
           opts.onLiveChange(liveRanges.map((item) => ({ ...item })), k, edge);
-        };
 
-        const endDrag = () => {
-          isDragging = false;
-          handle.classList.remove('is-dragging');
-          handle.removeEventListener('pointermove', onMove);
-          handle.removeEventListener('pointerup', onUp);
-          handle.removeEventListener('pointercancel', onUp);
-          hideTooltip();
+          const onMove = (moveEv: PointerEvent) => {
+            const dx = moveEv.clientX - lastX;
+            lastX = moveEv.clientX;
+            const delta = scaleDragDeltaSec(dx, rect.width, safeDur, moveEv.shiftKey);
+            rawTime = Math.min(safeDur, Math.max(0, rawTime + delta));
+            liveRanges = clampDraggedTime(liveRanges, k, edge, rawTime, safeDur);
+            // Keep rawTime synced to the clamped boundary so reversing direction responds at once.
+            rawTime = liveRanges[k][edge];
+            syncSegmentDom(k);
+            syncDimLayer();
+            syncSnapLayer();
+            showTooltipAt(rawTime, prefix);
+            opts.onLiveChange(liveRanges.map((item) => ({ ...item })), k, edge);
+          };
+
+          const endDrag = () => {
+            isDragging = false;
+            handle.classList.remove('is-dragging');
+            handle.removeEventListener('pointermove', onMove);
+            handle.removeEventListener('pointerup', endDrag);
+            handle.removeEventListener('pointercancel', endDrag);
+            hideTooltip();
+            opts.onCommit(liveRanges.map((item) => ({ ...item })));
+          };
+
+          handle.addEventListener('pointermove', onMove);
+          handle.addEventListener('pointerup', endDrag);
+          handle.addEventListener('pointercancel', endDrag);
+        });
+
+        handle.addEventListener('keydown', (ev) => {
+          if (opts.disabled) return;
+          if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight' && ev.key !== 'Home' && ev.key !== 'End') return;
+          ev.preventDefault();
+          const bounds = dragRangeBounds(liveRanges, k, safeDur);
+          const current = liveRanges[k][edge];
+          const step = ev.shiftKey ? 5 : 0.1;
+          const candidate =
+            ev.key === 'Home'
+              ? edge === 'start'
+                ? bounds.minStart
+                : liveRanges[k].start + MIN_RANGE_SEC
+              : ev.key === 'End'
+                ? edge === 'end'
+                  ? bounds.maxEnd
+                  : liveRanges[k].end - MIN_RANGE_SEC
+                : current + (ev.key === 'ArrowRight' ? step : -step);
+          liveRanges = clampDraggedTime(liveRanges, k, edge, candidate, safeDur);
+          syncSegmentDom(k);
+          syncDimLayer();
+          syncSnapLayer();
+          opts.onLiveChange(liveRanges.map((item) => ({ ...item })), k, edge);
           opts.onCommit(liveRanges.map((item) => ({ ...item })));
-        };
+        });
 
-        const onUp = () => endDrag();
-        handle.addEventListener('pointermove', onMove);
-        handle.addEventListener('pointerup', onUp);
-        handle.addEventListener('pointercancel', onUp);
-      });
+        segmentLayer.appendChild(handle);
+        return handle;
+      };
 
-      handle.addEventListener('keydown', (ev) => {
-        if (opts.disabled) return;
-        if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
-        ev.preventDefault();
-        const step = ev.shiftKey ? 5 : 0.1;
-        const delta = ev.key === 'ArrowRight' ? step : -step;
-        liveRanges = clampDraggedTime(liveRanges, k, edge, liveRanges[k][edge] + delta, safeDur);
-        syncSegmentDom(k);
-        opts.onCommit(liveRanges.map((item) => ({ ...item })));
-      });
+      const startHandle = makeHandle('start');
+      const endHandle = makeHandle('end');
+      const startLabel = document.createElement('span');
+      startLabel.className = 'trim-tl-io-label is-start';
+      const endLabel = document.createElement('span');
+      endLabel.className = 'trim-tl-io-label is-end';
+      labelRow.append(startLabel, endLabel);
+      void r;
+      return { fill, startHandle, endHandle, startLabel, endLabel };
+    });
+    syncAll();
+  };
 
-      track.appendChild(handle);
-      return handle;
-    };
+  buildSegments();
 
-    const startHandle = makeHandle('start');
-    const endHandle = makeHandle('end');
-    segmentDoms.push({ fill, startHandle, endHandle, snapBridge, snapTick });
-    syncSegmentDom(k);
-  });
-
-  // Track click / scrub sets the vertical Frame-at line without modifying trim bounds.
+  // Track click / scrub moves the playhead without modifying trim bounds.
   track.addEventListener('pointerdown', (ev) => {
     if (opts.disabled || ev.button !== 0) return;
     if ((ev.target as HTMLElement).closest('.trim-tl-handle')) return;
@@ -322,7 +413,7 @@ export function createTrimTimeline(opts: TrimTimelineOptions): TrimTimelineHandl
     const applyAt = (clientX: number) => {
       const t = pointerXToTime(clientX, rect.left, rect.width, safeDur);
       updatePlayheadDom(t);
-      showTooltipAt(t, 'Frame ');
+      showTooltipAt(t);
       opts.onFrameTimeChange(t);
     };
     applyAt(ev.clientX);
@@ -340,26 +431,43 @@ export function createTrimTimeline(opts: TrimTimelineOptions): TrimTimelineHandl
     track.addEventListener('pointercancel', endScrub);
   });
 
+  track.addEventListener('keydown', (ev) => {
+    if (opts.disabled || (ev.target as HTMLElement).closest('.trim-tl-handle')) return;
+    if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight' && ev.key !== 'Home' && ev.key !== 'End') return;
+    ev.preventDefault();
+    const step = ev.shiftKey ? 5 : 0.1;
+    const t =
+      ev.key === 'Home'
+        ? 0
+        : ev.key === 'End'
+          ? safeDur
+          : currentFrameTime + (ev.key === 'ArrowRight' ? step : -step);
+    const clamped = Math.min(safeDur, Math.max(0, Math.round(t * 10) / 10));
+    updatePlayheadDom(clamped);
+    opts.onFrameTimeChange(clamped);
+  });
+
   track.addEventListener('pointermove', (ev) => {
     if (isDragging || opts.disabled) return;
     const rect = track.getBoundingClientRect();
-    const t = pointerXToTime(ev.clientX, rect.left, rect.width, safeDur);
-    showTooltipAt(t);
+    showTooltipAt(pointerXToTime(ev.clientX, rect.left, rect.width, safeDur));
   });
   track.addEventListener('pointerleave', hideTooltip);
 
-  const hasSnaps = Boolean(opts.snappedStarts?.some((s, idx) => s !== undefined && liveRanges[idx].start - s > 0.05));
-  const hint = document.createElement('div');
-  hint.className = 'trim-timeline-hint';
-  hint.textContent = hasSnaps
-    ? 'Drag handles to trim (Shift = fine) · Click line for Frame at · Amber tick = lossless keyframe start'
-    : 'Drag handles to trim (Shift = fine) · Click line for Frame at · Arrow keys nudge focused handle';
-
   updatePlayheadDom(currentFrameTime);
-  root.append(head, track, hint);
+  root.append(track, labelRow);
 
   return {
     element: root,
     setFrameTime: updatePlayheadDom,
+    setRanges: (ranges) => {
+      liveRanges = ranges.map((r) => ({ ...r }));
+      buildSegments();
+    },
+    setSnappedStarts: (starts) => {
+      snappedStarts = starts;
+      syncSnapLayer();
+    },
+    setFilmstrip,
   };
 }
