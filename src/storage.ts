@@ -185,12 +185,17 @@ export async function saveQueueSession(session: SavedSession | null): Promise<vo
   db.close();
 }
 
-export async function loadQueueSession(): Promise<SavedSession | null> {
+/**
+ * Raw stored session (possibly old-shape, empty, completed or corrupt).
+ * session.ts validates/migrates it and decides Resume vs fresh start, so
+ * this deliberately does not filter by entry count.
+ */
+export async function loadQueueSession(): Promise<unknown> {
   try {
     const db = await openDb();
     const rec = (await getRecord(db, SESSION_KEY)) as unknown as StoredSessionRecord | undefined;
     db.close();
-    return rec?.session?.entries?.length ? rec.session : null;
+    return rec?.session ?? null;
   } catch {
     return null;
   }

@@ -134,3 +134,119 @@ describe('review fixes', () => {
     expect(mergeRestored([a, x], [a, b, c, null], new Set([a, c]))).toEqual([a, b, x]);
   });
 });
+
+describe('resume-or-new-project decision', () => {
+  const now = 1_700_000_000_000;
+  const entry = {
+    name: 'a.mp4',
+    sizeBytes: 10,
+    lastModified: 1,
+    durationSec: 60,
+    trimStart: 5,
+    trimEnd: 25,
+    extraRanges: [{ start: 40, end: 50 }],
+  };
+
+  it('migrates an old-shape session and defaults metadata sensibly', async () => {
+    const { sessionResumeDecision, summarizeSession, resolveResumeLanding } = await import(
+      '../src/session'
+    );
+    const decision = sessionResumeDecision({ savedAt: now - 60_000, entries: [entry] }, now);
+    expect(decision.kind).toBe('prompt');
+    if (decision.kind !== 'prompt') return;
+    expect(decision.session.version).toBe(2);
+    expect(decision.session.format).toBeUndefined();
+    expect(summarizeSession(decision.session)).toMatchObject({
+      clipCount: 1,
+      keptDurationSec: 30,
+      names: ['a.mp4'],
+      interrupted: false,
+    });
+    expect(resolveResumeLanding(decision.session, 1)).toEqual({
+      uiMode: 'simple',
+      easyScreen: 'edit',
+      focusedIndex: null,
+    });
+  });
+
+  it('keeps format, screen, focused clip, mode and interruption state', async () => {
+    const { sessionResumeDecision, resolveResumeLanding } = await import('../src/session');
+    const decision = sessionResumeDecision(
+      {
+        version: 2,
+        savedAt: now - 1000,
+        entries: [entry, { ...entry, name: 'b.mp4' }],
+        format: 'portrait',
+        easyScreen: 'edit',
+        focusedIndex: 1,
+        uiMode: 'simple',
+        interrupted: true,
+      },
+      now,
+    );
+    expect(decision.kind).toBe('prompt');
+    if (decision.kind !== 'prompt') return;
+    expect(decision.session).toMatchObject({
+      format: 'portrait',
+      easyScreen: 'edit',
+      focusedIndex: 1,
+      interrupted: true,
+    });
+    expect(resolveResumeLanding(decision.session, 2).focusedIndex).toBe(1);
+    expect(resolveResumeLanding(decision.session, 0)).toMatchObject({
+      easyScreen: 'add',
+      focusedIndex: null,
+    });
+  });
+
+  it('silently clears empty, corrupt, expired and completed sessions', async () => {
+    const { sessionResumeDecision, SESSION_MAX_AGE_MS } = await import('../src/session');
+    expect(sessionResumeDecision(null, now)).toEqual({
+      kind: 'fresh',
+      clearSaved: false,
+      reason: 'none',
+    });
+    expect(sessionResumeDecision({ savedAt: now, entries: [] }, now)).toMatchObject({
+      kind: 'fresh',
+      clearSaved: true,
+      reason: 'empty',
+    });
+    expect(sessionResumeDecision({ savedAt: 'soon', entries: [entry] }, now)).toMatchObject({
+      reason: 'corrupt',
+    });
+    expect(
+      sessionResumeDecision({ savedAt: now - SESSION_MAX_AGE_MS - 1, entries: [entry] }, now),
+    ).toMatchObject({ reason: 'expired' });
+    expect(
+      sessionResumeDecision(
+        { savedAt: now - 1000, completedAt: now - 1000, entries: [entry] },
+        now,
+      ),
+    ).toMatchObject({ reason: 'completed' });
+    // Changed after completion: live work again, so prompt.
+    expect(
+      sessionResumeDecision(
+        { savedAt: now - 1000, completedAt: now - 60_000, entries: [entry] },
+        now,
+      ).kind,
+    ).toBe('prompt');
+  });
+
+  it('drops corrupt entries and reports unknown kept duration for old entries', async () => {
+    const { sessionResumeDecision, summarizeSession } = await import('../src/session');
+    const decision = sessionResumeDecision(
+      {
+        savedAt: now - 1000,
+        entries: [
+          { name: '', sizeBytes: 1, trimStart: 0, trimEnd: 0 },
+          { name: 'old.mp4', sizeBytes: 5, lastModified: 0, trimStart: 0, trimEnd: 0 },
+        ],
+      },
+      now,
+    );
+    expect(decision.kind).toBe('prompt');
+    if (decision.kind !== 'prompt') return;
+    expect(decision.session.entries.map((e) => e.name)).toEqual(['old.mp4']);
+    expect(summarizeSession(decision.session).keptDurationSec).toBeNull();
+  });
+});

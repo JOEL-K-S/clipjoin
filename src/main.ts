@@ -12,9 +12,12 @@ import { mountCaptionEditor, triggerTextDownload, type CaptionJobState, type Mou
 import { losslessPartStarts } from './engine/keyframes';
 import {
   applySessionTrim,
-  describeSession,
+  describeSavedAgo,
   matchFilesToEntries,
   mergeRestored,
+  resolveResumeLanding,
+  sessionResumeDecision,
+  summarizeSession,
   toSessionEntry,
   type SavedSession,
 } from './session';
@@ -129,11 +132,7 @@ import {
   batchInput,
   fadeHint,
   fadeSegmented,
-  restoreBanner,
-  restoreBtn,
-  restoreDismissBtn,
   restoreInput,
-  restoreText,
   matchLoudnessHint,
   matchLoudnessInput,
   inbandHeadersHint,
@@ -155,7 +154,21 @@ import {
   saveProfileBtn,
   uiModeSegmented,
   easyAlertSlot,
-  easyRestoreSlot,
+  resumeGate,
+  resumeKicker,
+  resumeTitle,
+  resumeMessage,
+  resumeSummary,
+  resumePills,
+  resumeNames,
+  resumeActions,
+  resumeBtn,
+  resumeBtnHint,
+  newProjectBtn,
+  resumeLocateActions,
+  resumeLocateBtn,
+  resumeSkipBtn,
+  resumeLocateNewBtn,
   formatPortraitBtn,
   formatLandscapeBtn,
   formatNextBtn,
@@ -266,6 +279,38 @@ type EasyScreen = 'format' | 'add' | 'edit' | 'merge';
 let easyScreen: EasyScreen = 'format';
 let focusedClipId: string | null = null;
 
+/* ---- Saved project: Resume / New project ---- */
+const SESSION_MARKER_KEY = 'cj-session-marker';
+type SessionMarker = 'active' | 'busy' | 'hidden';
+function readSessionMarker(): SessionMarker | null {
+  try {
+    const raw = localStorage.getItem(SESSION_MARKER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { state?: unknown };
+    return parsed.state === 'active' || parsed.state === 'busy' || parsed.state === 'hidden'
+      ? parsed.state
+      : null;
+  } catch {
+    return null;
+  }
+}
+/** Marker left by the previous visit; read once, before this visit writes its own. */
+const previousSessionMarker = readSessionMarker();
+/** Saving starts once the user has chosen Resume or New project. */
+let sessionArmed = false;
+let sessionCompletedAt: number | null = null;
+let sessionInterrupted = false;
+let resumeGateOpen = true;
+let resumeGateState: 'checking' | 'choice' | 'restoring' | 'locate' = 'checking';
+let pendingResumeSession: SavedSession | null = null;
+let restoring: {
+  session: SavedSession;
+  slots: Array<ClipMetadata | null>;
+  missing: number[];
+  shown: Set<ClipMetadata>;
+} | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
 const EASY_FORMAT_KEY = 'cj-easy-format';
 let selectedEasyFormat: EasyFormat = (() => {
   try {
@@ -340,6 +385,7 @@ function setEasyScreen(screen: EasyScreen, focusHeading = true): void {
     title.focus({ preventScroll: true });
   }
   renderQueue();
+  scheduleProjectSave();
 }
 
 /** Zoom into one video's editor (trim + audio + captions) on the Edit screen. */
@@ -355,6 +401,7 @@ function focusClip(clipId: string): void {
   // yank the page down to it (that read as the window "jumping").
   window.scrollTo({ top: 0 });
   clipRowEls.get(clipId)?.querySelector<HTMLButtonElement>('.easy-done-btn')?.focus({ preventScroll: true });
+  scheduleProjectSave();
 }
 
 /** Done: zoom back out to the small thumbnails. */
@@ -369,23 +416,22 @@ function unfocusClip(): void {
   document.body.dataset.easyFocus = '';
   renderQueue();
   if (id) clipRowEls.get(id)?.querySelector<HTMLButtonElement>('.clip-thumb-btn')?.focus();
+  scheduleProjectSave();
 }
 
 /*
- * The compatibility + restore banners live inside the sequence panel, which
- * Easy hides on some screens. In Easy they move to always-visible slots
- * (alert pill / Add screen); in Advanced they return to their exact homes.
+ * The compatibility banner lives inside the sequence panel, which Easy hides
+ * on some screens. In Easy it moves to the alert slot; in Advanced it returns
+ * to its exact home. (The old restore banner is gone: Resume / New project is
+ * a focused startup screen, never a banner.)
  */
 const compatHome = { parent: compatBanner.parentElement, next: compatBanner.nextElementSibling };
-const restoreHome = { parent: restoreBanner.parentElement, next: restoreBanner.nextElementSibling };
 
 function relocateBanners(mode: UiMode): void {
   if (mode === 'simple') {
     easyAlertSlot.appendChild(compatBanner);
-    easyRestoreSlot.appendChild(restoreBanner);
-  } else {
-    if (compatHome.parent) compatHome.parent.insertBefore(compatBanner, compatHome.next);
-    if (restoreHome.parent) restoreHome.parent.insertBefore(restoreBanner, restoreHome.next);
+  } else if (compatHome.parent) {
+    compatHome.parent.insertBefore(compatBanner, compatHome.next);
   }
 }
 
@@ -428,6 +474,7 @@ function applyUiMode(mode: UiMode, persist = false): void {
   snapCache.clear();
   updateModeDescription();
   renderQueue();
+  if (switching) scheduleProjectSave();
 }
 
 const openTrimIds = new Set<string>();
@@ -477,6 +524,7 @@ async function startCaptionGeneration(clip: ClipMetadata): Promise<void> {
   captionErrors.delete(clip.id);
   captionAbort = new AbortController();
   activeCaptionJob = { clipId: clip.id, percent: 2, stage: 'Preparing audio track…' };
+  markWorkStarted();
   renderQueue();
 
   try {
@@ -491,6 +539,7 @@ async function startCaptionGeneration(clip: ClipMetadata): Promise<void> {
     });
     clip.captions = res.cues;
     activeCaptionJob = null;
+    markWorkFinished();
     captionAbort = null;
     void logEvent({
       event: 'caption_generate_done',
@@ -500,6 +549,7 @@ async function startCaptionGeneration(clip: ClipMetadata): Promise<void> {
     recomputeAndRender();
   } catch (err) {
     activeCaptionJob = null;
+    markWorkFinished();
     captionAbort = null;
     if (err instanceof DOMException && err.name === 'AbortError') {
       void logEvent({ event: 'caption_generate_cancelled', level: 'warn' });
@@ -1295,7 +1345,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
 
   const jobStart = performance.now();
   audioPreview.stop();
-  isBusy = true;
+  setBusyState(true);
   renderQueue();
   await acquireWakeLock();
 
@@ -1436,7 +1486,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
     activeWorker?.terminate();
     activeWorker = null;
     activeAbort = null;
-    isBusy = false;
+    setBusyState(false);
     await releaseWakeLock();
     recomputeAndRender();
   }
@@ -2982,6 +3032,7 @@ function selectEasyFormat(format: EasyFormat): void {
   } else {
     renderQueue();
   }
+  scheduleProjectSave();
 }
 formatPortraitBtn.addEventListener('click', () => selectEasyFormat('portrait'));
 formatLandscapeBtn.addEventListener('click', () => selectEasyFormat('landscape'));
@@ -3014,7 +3065,9 @@ fileInput.addEventListener('change', async () => {
 });
 
 clearBtn.addEventListener('click', () => {
-  if (isBusy) return;
+  if (isBusy || resumeGateOpen) return;
+  sessionCompletedAt = null;
+  sessionInterrupted = false;
   cancelCaptionJob(true);
   captionErrors.clear();
   audioPreview.stop();
@@ -3033,14 +3086,14 @@ clearBtn.addEventListener('click', () => {
 
 // Window-wide file drag & drop
 window.addEventListener('dragenter', (e) => {
-  if (dragStartIndex === null && !isBusy && e.dataTransfer?.types.includes('Files')) {
+  if (dragStartIndex === null && !isBusy && !resumeGateOpen && !focusedClipId && e.dataTransfer?.types.includes('Files')) {
     fileDragDepth++;
     dropOverlay.classList.add('visible');
   }
 });
 
 window.addEventListener('dragover', (e) => {
-  if (dragStartIndex === null && !isBusy && e.dataTransfer?.types.includes('Files')) {
+  if (dragStartIndex === null && !isBusy && !resumeGateOpen && !focusedClipId && e.dataTransfer?.types.includes('Files')) {
     e.preventDefault();
   }
 });
@@ -3055,7 +3108,7 @@ window.addEventListener('dragleave', () => {
 window.addEventListener('drop', async (e) => {
   fileDragDepth = 0;
   dropOverlay.classList.remove('visible');
-  if (dragStartIndex !== null || isBusy) return;
+  if (dragStartIndex !== null || isBusy || resumeGateOpen || focusedClipId) return;
   const dropped = Array.from(e.dataTransfer?.files ?? []).map((file) => ({ file }));
   if (dropped.length) {
     e.preventDefault();
@@ -3238,7 +3291,7 @@ mixBtn.addEventListener('click', async () => {
   cancelCaptionJob(true);
   audioPreview.stop();
   stopFinalPreview();
-  isBusy = true;
+  setBusyState(true);
   renderQueue();
   await acquireWakeLock();
 
@@ -3352,6 +3405,7 @@ mixBtn.addEventListener('click', async () => {
     }
 
     finishSuccessUI(usedMode, fileName, blob, inbandHeaders);
+    markProjectCompleted();
     showChapters(segments ?? []);
     showMergedSubtitles(segments ?? [], fileName, Boolean(hasEmbeddedCaptions));
     void logEvent({
@@ -3428,7 +3482,7 @@ mixBtn.addEventListener('click', async () => {
     activeWorker?.terminate();
     activeWorker = null;
     activeAbort = null;
-    isBusy = false;
+    setBusyState(false);
     if (saveHandle && !/^Completed/.test(jobStatusLabel.textContent ?? '')) {
       await removeEmptyOutput(saveHandle);
     }
@@ -3443,57 +3497,341 @@ mixBtn.addEventListener('click', async () => {
  * with a 0-byte "video". Files with content (e.g. an overwritten original that the
  * aborted write left intact) are never touched.
  */
-// ---------- Save and restore the queue ----------
+// ---------- Save, resume or start a new project ----------
 
-/** Saving starts once the user has decided about the previous queue, or changed this one. */
-let sessionArmed = false;
-let restoring: {
-  session: SavedSession;
-  slots: Array<ClipMetadata | null>;
-  missing: number[];
-  /** Slot clips already put in the queue (the user may edit the queue while we wait). */
-  shown: Set<ClipMetadata>;
-} | null = null;
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/*
+ * One focused choice at startup, nothing else: if a saved project exists the
+ * user must pick Resume or New project before touching anything (Esc does not
+ * dismiss it). Missing files are located inside the same surface. After that
+ * decision the project auto-saves on every meaningful change — queue, format,
+ * screen, focused clip, mode — so a restart lands exactly where they left.
+ */
 
-function onQueueChanged(): void {
-  if (restoring) return;
-  if (!sessionArmed) {
-    sessionArmed = true;
-    restoreBanner.style.display = 'none';
+function writeSessionMarker(state: SessionMarker | null): void {
+  try {
+    if (state) localStorage.setItem(SESSION_MARKER_KEY, JSON.stringify({ state, at: Date.now() }));
+    else localStorage.removeItem(SESSION_MARKER_KEY);
+  } catch {
+    // Marker is best-effort; the saved session itself is the source of truth.
   }
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    const session: SavedSession = { savedAt: Date.now(), entries: clips.map(toSessionEntry) };
-    saveQueueSession(session).catch((err) => void logError('queue_save_error', err, 'storage'));
-  }, 400);
 }
 
-async function offerRestore(): Promise<void> {
-  const saved = await loadQueueSession();
-  if (!saved || clips.length > 0 || sessionArmed) {
-    sessionArmed = true;
-    return;
-  }
-  restoreText.textContent = `Pick up where you left off? Last queue: ${describeSession(saved)}.`;
-  restoreBtn.textContent = 'Restore';
-  restoreBanner.style.display = 'flex';
-  if (currentUiMode === 'simple' && clips.length === 0) setEasyScreen('add', false);
-  restoreBtn.onclick = () => void restoreSession(saved);
-  restoreDismissBtn.onclick = () => {
-    restoreBanner.style.display = 'none';
-    sessionArmed = true; // the old queue stays saved until this one changes
+function buildSavedSession(): SavedSession | null {
+  if (clips.length === 0) return null;
+  const focusedIndex = focusedClipId ? clips.findIndex((c) => c.id === focusedClipId) : -1;
+  return {
+    version: 2,
+    savedAt: Date.now(),
+    entries: clips.map(toSessionEntry),
+    format: selectedEasyFormat,
+    easyScreen,
+    focusedIndex: focusedIndex >= 0 ? focusedIndex : null,
+    uiMode: currentUiMode,
+    interrupted: sessionInterrupted,
+    completedAt: sessionCompletedAt,
   };
 }
 
+function saveProjectNow(): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  if (!sessionArmed || restoring) return;
+  const session = buildSavedSession();
+  if (!session) writeSessionMarker(null);
+  saveQueueSession(session).catch((err) => void logError('queue_save_error', err, 'storage'));
+}
+
+/**
+ * Auto-save after a meaningful change. Any change after a completed export
+ * makes the project live work again, so it clears the completed marker.
+ */
+function scheduleProjectSave(): void {
+  if (!sessionArmed || restoring || resumeGateOpen) return;
+  sessionCompletedAt = null;
+  if (clips.length > 0 && !isBusy) writeSessionMarker('active');
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    saveProjectNow();
+  }, 400);
+}
+
+function onQueueChanged(): void {
+  if (restoring || resumeGateOpen || !sessionArmed) return;
+  sessionInterrupted = false;
+  scheduleProjectSave();
+}
+
+/** Export/normalize/batch/captions: a crash from here reads as "interrupted". */
+function markWorkStarted(): void {
+  if (!sessionArmed || clips.length === 0) return;
+  sessionInterrupted = true;
+  writeSessionMarker('busy');
+  saveProjectNow();
+}
+
+function markWorkFinished(): void {
+  if (isBusy || activeCaptionJob) return;
+  sessionInterrupted = false;
+  if (clips.length > 0 && !sessionCompletedAt) writeSessionMarker('active');
+  else if (!sessionCompletedAt) writeSessionMarker(null);
+  if (sessionArmed && !restoring) saveProjectNow();
+}
+
+function setBusyState(busy: boolean): void {
+  isBusy = busy;
+  if (busy) markWorkStarted();
+  else markWorkFinished();
+}
+
+/**
+ * Successful export: the project is done. It stays saved (so an accidental
+ * reload right after doesn't lose the queue mid-download) but is marked
+ * completed, and the next visit starts fresh without asking. Changing
+ * anything afterwards clears the mark and makes it resumable again.
+ */
+function markProjectCompleted(): void {
+  sessionCompletedAt = Date.now();
+  sessionInterrupted = false;
+  writeSessionMarker(null);
+  saveProjectNow();
+}
+
+/* ---- The focused Resume / New project surface ---- */
+
+function setBackgroundInert(inert: boolean): void {
+  document.querySelectorAll<HTMLElement>('body > *:not(#resumeGate):not(#bootLoader)').forEach((el) => {
+    if (inert) el.setAttribute('inert', '');
+    else el.removeAttribute('inert');
+  });
+}
+
+function showResumeGate(state: 'checking' | 'choice' | 'restoring' | 'locate'): void {
+  resumeGateOpen = true;
+  resumeGateState = state;
+  resumeGate.hidden = false;
+  resumeGate.classList.toggle('is-checking', state === 'checking');
+  resumeGate.classList.toggle('is-restoring', state === 'restoring');
+  resumeGate.setAttribute('aria-busy', String(state === 'checking' || state === 'restoring'));
+  resumeActions.hidden = state !== 'choice';
+  resumeLocateActions.hidden = state !== 'locate';
+  resumeSummary.hidden = state === 'checking';
+  document.body.dataset.resumeGate = '1';
+  setBackgroundInert(true);
+}
+
+function hideResumeGate(): void {
+  resumeGateOpen = false;
+  pendingResumeSession = null;
+  resumeGate.hidden = true;
+  resumeGate.classList.remove('is-checking', 'is-restoring');
+  resumeGate.setAttribute('aria-busy', 'false');
+  document.body.dataset.resumeGate = '';
+  setBackgroundInert(false);
+  delete document.documentElement.dataset.boot;
+}
+
+// Esc never dismisses the choice; Tab stays inside the surface.
+resumeGate.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    return;
+  }
+  if (ev.key !== 'Tab') return;
+  const focusables = Array.from(
+    resumeGate.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
+  ).filter((b) => b.getClientRects().length > 0);
+  if (focusables.length === 0) {
+    ev.preventDefault();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (ev.shiftKey && document.activeElement === first) {
+    ev.preventDefault();
+    last.focus();
+  } else if (!ev.shiftKey && document.activeElement === last) {
+    ev.preventDefault();
+    first.focus();
+  }
+});
+
+function screenLabel(screen: EasyScreen): string {
+  return screen === 'format'
+    ? 'Shape'
+    : screen === 'add'
+      ? 'Add videos'
+      : screen === 'edit'
+        ? 'Edit'
+        : 'Preview';
+}
+
+function populateResumeSummary(session: SavedSession): void {
+  const summary = summarizeSession(session);
+  const format = summary.format ?? selectedEasyFormat;
+  const mode = summary.uiMode ?? currentUiMode;
+  resumePills.replaceChildren();
+  const pill = (text: string, className = '') => {
+    const el = document.createElement('span');
+    el.className = `resume-pill ${className}`.trim();
+    el.textContent = text;
+    resumePills.appendChild(el);
+  };
+  if (mode === 'advanced') {
+    pill('Advanced');
+  } else {
+    pill(
+      format === 'portrait' ? '▯ Portrait 9:16' : '▭ Landscape 16:9',
+      `is-format-${format}`,
+    );
+    if (summary.easyScreen) pill(screenLabel(summary.easyScreen));
+  }
+  pill(`${summary.clipCount} video${summary.clipCount === 1 ? '' : 's'}`);
+  if (summary.keptDurationSec !== null && summary.keptDurationSec > 0) {
+    pill(`Keeping ${fmtDuration(summary.keptDurationSec)}`);
+  }
+  pill(`Saved ${describeSavedAgo(summary.savedAt)}`);
+
+  resumeNames.replaceChildren();
+  const shown = summary.names.slice(0, 6);
+  for (const name of shown) {
+    const chip = document.createElement('span');
+    chip.className = 'resume-name-chip';
+    chip.textContent = name;
+    chip.title = name;
+    resumeNames.appendChild(chip);
+  }
+  if (summary.names.length > shown.length) {
+    const chip = document.createElement('span');
+    chip.className = 'resume-name-chip';
+    chip.textContent = `+${summary.names.length - shown.length} more`;
+    resumeNames.appendChild(chip);
+  }
+}
+
+async function offerRestore(): Promise<void> {
+  showResumeGate('checking');
+  let raw: unknown = null;
+  try {
+    raw = await Promise.race([
+      loadQueueSession(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
+  } catch {
+    raw = null;
+  }
+  if (clips.length > 0 || sessionArmed) {
+    // Something already started (shouldn't happen behind the gate): don't ask.
+    sessionArmed = true;
+    hideResumeGate();
+    return;
+  }
+  const decision = sessionResumeDecision(raw);
+  if (decision.kind === 'fresh') {
+    sessionArmed = true;
+    writeSessionMarker(null);
+    if (decision.clearSaved) {
+      saveQueueSession(null).catch((err) => void logError('queue_save_error', err, 'storage'));
+    }
+    hideResumeGate();
+    return;
+  }
+
+  const session = decision.session;
+  // A leftover marker means the last visit never exited cleanly (crash, kill,
+  // tab discard, or it died mid-export) — say so plainly.
+  if (previousSessionMarker) session.interrupted = true;
+  pendingResumeSession = session;
+  const summary = summarizeSession(session);
+  const mode = summary.uiMode ?? currentUiMode;
+  resumeKicker.textContent = 'Welcome back';
+  resumeTitle.textContent = summary.interrupted
+    ? 'Your last session was interrupted'
+    : 'Resume your project?';
+  resumeMessage.textContent = summary.interrupted
+    ? 'Your videos and edits are saved. Resume where you left off, or start a new project.'
+    : 'Pick up right where you left off, or start a new project.';
+  resumeBtnHint.textContent =
+    mode === 'advanced'
+      ? 'Back to your videos'
+      : `Back to ${screenLabel(resolveResumeLanding(session, summary.clipCount).easyScreen)}`;
+  populateResumeSummary(session);
+  showResumeGate('choice');
+  delete document.documentElement.dataset.boot;
+  resumeBtn.focus({ preventScroll: true });
+}
+
+function clearProjectState(): void {
+  cancelCaptionJob(true);
+  captionErrors.clear();
+  audioPreview.stop();
+  stopFinalPreview();
+  subtitlesBox.style.display = 'none';
+  clips = [];
+  compat = null;
+  openTrimIds.clear();
+  focusedClipId = null;
+  document.documentElement.dataset.easyFocus = '';
+  document.body.dataset.easyFocus = '';
+  sessionCompletedAt = null;
+  sessionInterrupted = false;
+}
+
+async function startNewProject(): Promise<void> {
+  if (resumeGateState !== 'choice' && resumeGateState !== 'locate') return;
+  const mode = pendingResumeSession?.uiMode ?? currentUiMode;
+  restoring = null;
+  pendingResumeSession = null;
+  clearProjectState();
+  sessionArmed = true;
+  writeSessionMarker(null);
+  await saveQueueSession(null).catch((err) => void logError('queue_save_error', err, 'storage'));
+  applyUiMode(mode, true);
+  hideResumeGate();
+  if (mode === 'simple') setEasyScreen('format');
+  else renderQueue();
+  void logEvent({ event: 'project_new' });
+}
+
+async function resumeProject(): Promise<void> {
+  const session = pendingResumeSession;
+  if (!session || isBusy || resumeGateState !== 'choice') return;
+  if (session.format) {
+    selectedEasyFormat = session.format;
+    try {
+      localStorage.setItem(EASY_FORMAT_KEY, session.format);
+    } catch {
+      // choice just isn't remembered
+    }
+  }
+  applyUiMode(session.uiMode ?? currentUiMode, true);
+  resumeKicker.textContent = 'Welcome back';
+  resumeTitle.textContent = 'Resuming…';
+  resumeMessage.textContent = 'Opening your videos.';
+  populateResumeSummary(session);
+  showResumeGate('restoring');
+  await restoreSession(session);
+}
+
+resumeBtn.addEventListener('click', () => void resumeProject());
+newProjectBtn.addEventListener('click', () => void startNewProject());
+resumeLocateNewBtn.addEventListener('click', () => void startNewProject());
+resumeSkipBtn.addEventListener('click', () => {
+  if (resumeGateState === 'locate') finishRestore();
+});
+resumeLocateBtn.addEventListener('click', () => {
+  if (resumeGateState !== 'locate') return;
+  restoreInput.value = '';
+  restoreInput.click();
+});
+
 async function restoreSession(session: SavedSession): Promise<void> {
-  if (isBusy) return;
   const stamp = Date.now();
   const slots: Array<ClipMetadata | null> = [];
   const missing: number[] = [];
   restoring = { session, slots, missing, shown: new Set() };
-  restoreText.textContent = 'Restoring…';
   for (let i = 0; i < session.entries.length; i++) {
     const e = session.entries[i];
     const file = e.fileHandle ? await fileFromHandle(e.fileHandle) : null;
@@ -3514,7 +3852,6 @@ async function restoreSession(session: SavedSession): Promise<void> {
 function finishOrAskForMissing(): void {
   if (!restoring) return;
   const { session, slots, missing, shown } = restoring;
-  // Keep any reordering, trims, removals or new clips the user made while files were missing.
   clips = mergeRestored(clips, slots, shown);
   slots.forEach((c) => c && shown.add(c));
   const stillMissing = missing.filter((i) => !slots[i]);
@@ -3522,25 +3859,27 @@ function finishOrAskForMissing(): void {
     finishRestore();
     return;
   }
-  // Keep the restored clips on screen while asking for the rest.
-  compat = clips.length > 0 ? analyzeCompatibility(clips) : null;
-  updateModeDescription();
-  renderQueue();
+  // Still inside the focused surface: locate the rest, skip, or start over.
   const names = [...new Set(stillMissing.map((i) => session.entries[i].name))];
-  restoreText.textContent = `${names.length} file${names.length === 1 ? '' : 's'} must be picked again (the browser didn't keep access): ${names.join(', ')}`;
-  restoreBtn.textContent = 'Locate files…';
-  restoreBtn.onclick = () => {
-    restoreInput.value = '';
-    restoreInput.click();
-  };
-  restoreDismissBtn.textContent = 'Skip';
-  restoreDismissBtn.onclick = () => finishRestore();
+  resumeKicker.textContent = 'Almost there';
+  resumeTitle.textContent = 'Find your videos';
+  resumeMessage.textContent =
+    `${names.length} file${names.length === 1 ? '' : 's'} must be picked again ` +
+    `(the browser didn't keep access): ${names.join(', ')}` +
+    (clips.length ? ` ${clips.length} already restored.` : '');
+  populateResumeSummary(session);
+  showResumeGate('locate');
+  resumeLocateBtn.focus({ preventScroll: true });
 }
 
 restoreInput.addEventListener('change', async () => {
   if (!restoring) return;
   const files = Array.from(restoreInput.files ?? []);
   restoreInput.value = '';
+  if (files.length === 0) return;
+  showResumeGate('restoring');
+  resumeTitle.textContent = 'Resuming…';
+  resumeMessage.textContent = 'Opening your videos.';
   const { session, slots, missing } = restoring;
   const open = missing.filter((i) => !slots[i]);
   const matches = matchFilesToEntries(session.entries, open, files);
@@ -3557,15 +3896,63 @@ restoreInput.addEventListener('change', async () => {
 
 function finishRestore(): void {
   if (!restoring) return;
+  const { session, slots } = restoring;
   const count = clips.length;
-  const total = restoring.session.entries.length;
+  const total = session.entries.length;
   restoring = null;
-  restoreBanner.style.display = 'none';
-  restoreDismissBtn.textContent = 'Dismiss';
   sessionArmed = true;
-  recomputeAndRender();
+  sessionCompletedAt = null;
+  sessionInterrupted = false;
+  writeSessionMarker(clips.length ? 'active' : null);
+  compat = clips.length > 0 ? analyzeCompatibility(clips) : null;
+  updateModeDescription();
+  hideResumeGate();
+  const landing = resolveResumeLanding(session, count, { uiMode: currentUiMode });
+  if (landing.uiMode === 'simple') {
+    setEasyScreen(landing.easyScreen, false);
+    const focusSlot =
+      landing.focusedIndex !== null ? slots[landing.focusedIndex] : null;
+    if (focusSlot && clips.some((c) => c.id === focusSlot.id)) {
+      focusClip(focusSlot.id);
+    } else {
+      renderQueue();
+    }
+  } else {
+    renderQueue();
+  }
+  // Persist refreshed metadata (durations, landing screen) right away.
+  saveProjectNow();
   void logEvent({ event: 'queue_restored', context: { restored: count, total } });
 }
+
+/*
+ * Interruption bookkeeping. A clean exit clears the marker on pagehide; a
+ * crash/kill/tab-discard never runs pagehide, so the marker survives and the
+ * next visit knows the session was interrupted. Hiding the page flushes the
+ * save and marks 'hidden' (cleared on return); dying while hidden therefore
+ * also reads as interrupted, while a normal close clears it via pagehide.
+ */
+window.addEventListener('pagehide', () => {
+  if (resumeGateOpen) return; // still deciding: leave the marker as evidence
+  saveProjectNow();
+  if (!isBusy && !activeCaptionJob) writeSessionMarker(null);
+});
+window.addEventListener('pageshow', (ev) => {
+  if (ev.persisted && sessionArmed && clips.length > 0 && !sessionCompletedAt) {
+    writeSessionMarker(isBusy || activeCaptionJob ? 'busy' : 'active');
+  }
+});
+document.addEventListener('visibilitychange', () => {
+  if (resumeGateOpen || !sessionArmed) return;
+  if (document.visibilityState === 'hidden') {
+    saveProjectNow();
+    if (clips.length > 0 && !sessionCompletedAt) {
+      writeSessionMarker(isBusy || activeCaptionJob ? 'busy' : 'hidden');
+    }
+  } else if (clips.length > 0 && !sessionCompletedAt) {
+    writeSessionMarker(isBusy || activeCaptionJob ? 'busy' : 'active');
+  }
+});
 
 // ---------- Thumbnail grab ----------
 
@@ -3666,7 +4053,7 @@ async function runBatch(files: File[]): Promise<void> {
   const jobStart = performance.now();
   cancelCaptionJob(true);
   audioPreview.stop();
-  isBusy = true;
+  setBusyState(true);
   renderQueue();
   await acquireWakeLock();
   progressBox.classList.add('active');
@@ -3791,7 +4178,7 @@ async function runBatch(files: File[]): Promise<void> {
       jobError.style.display = 'block';
       jobError.textContent = failed.map((o) => `${o.name}: ${o.message}`).join('\n');
     }
-    isBusy = false;
+    setBusyState(false);
     await releaseWakeLock();
     renderQueue();
     void logEvent({
