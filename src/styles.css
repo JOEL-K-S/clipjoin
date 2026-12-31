@@ -5374,6 +5374,84 @@ html[data-theme='dark'] .advanced-prompt-dont-ask input:focus-visible { outline-
   }
 }
 
+/* Post-export success sheet: reuses the glass prompt shell; green check
+   pops and draws itself once, then Start new / Keep editing. */
+body[data-success-sheet='1'] { overflow: hidden; }
+.success-symbol {
+  width: 76px;
+  height: 76px;
+  margin: 0 auto 1rem;
+  display: grid;
+  place-items: center;
+  color: #34c759;
+  animation: success-pop 0.45s cubic-bezier(0.22, 1.4, 0.36, 1) both;
+}
+html[data-theme='dark'] .success-symbol { color: #30d158; }
+.success-symbol .sf { width: 76px; height: 76px; }
+.success-ring {
+  fill: rgba(52, 199, 89, 0.14);
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.success-check {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 14;
+  stroke-dashoffset: 14;
+  animation: success-draw 0.4s ease-out 0.18s both;
+}
+@keyframes success-pop {
+  from { opacity: 0; transform: scale(0.6); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes success-draw {
+  to { stroke-dashoffset: 0; }
+}
+.success-file {
+  margin: 0.55rem auto 0;
+  max-width: 100%;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ap-label);
+  overflow-wrap: anywhere;
+}
+.success-sheet .advanced-prompt-message { margin-top: 0.35rem; }
+.success-actions { margin-top: 1.3rem; }
+.success-save-again {
+  appearance: none;
+  border: none;
+  background: none;
+  cursor: pointer;
+  margin-top: 0.7rem;
+  min-height: 44px;
+  padding: 0.4rem 0.8rem;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  color: #007aff;
+}
+html[data-theme='dark'] .success-save-again { color: #0a84ff; }
+.success-save-again[hidden] { display: none !important; }
+.success-save-again:focus-visible {
+  outline: 3px solid #007aff;
+  outline-offset: 2px;
+  border-radius: 12px;
+}
+@media (max-width: 560px) {
+  /* Primary choice first in the bottom sheet. */
+  .success-actions { display: flex; flex-direction: column; }
+  .success-actions .advanced-prompt-continue { order: -1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .success-symbol, .success-check {
+    animation: none !important;
+  }
+  .success-check { stroke-dashoffset: 0; }
+}
+
 
 /* ==========================================================================
    Preview: one clean page. Stage + seeker (start/end times) + one compact

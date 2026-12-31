@@ -182,6 +182,13 @@ import {
   advancedPromptStayBtn,
   advancedPromptContinueBtn,
   advancedPromptDontAsk,
+  successSheet,
+  successTitle,
+  successFile,
+  successMessage,
+  successKeepBtn,
+  successNewBtn,
+  successSaveAgainBtn,
   easyAlertSlot,
   resumeGate,
   resumeKicker,
@@ -271,6 +278,8 @@ import {
   fmtTimestampInput,
   isClipTrimmed,
   parseTimestampInput,
+  successSheetCopy,
+  type ExportSaveKind,
 } from './ui/format';
 import { expandClipRanges, getRanges, setRanges, suggestNextRange } from './trimRanges';
 import {
@@ -3889,7 +3898,8 @@ fileInput.addEventListener('change', async () => {
   await appendPendingFiles(items, pendingInsertMode);
 });
 
-clearBtn.addEventListener('click', () => {
+/** Clear the project back to the Video/Audio start (Easy) or empty queue. */
+function clearProjectToStart(): void {
   if (isBusy || resumeGateOpen) return;
   sessionCompletedAt = null;
   sessionInterrupted = false;
@@ -3900,6 +3910,10 @@ clearBtn.addEventListener('click', () => {
   captionErrors.clear();
   audioPreview.stop();
   subtitlesBox.style.display = 'none';
+  chaptersBox.style.display = 'none';
+  progressBox.classList.remove('active');
+  downloadFallbackBtn.style.display = 'none';
+  jobError.style.display = 'none';
   for (const clip of clips) void deleteOpfsConversion(clip.opfsTempName);
   clips = [];
   compat = null;
@@ -3911,18 +3925,96 @@ clearBtn.addEventListener('click', () => {
   if (currentUiMode === 'simple') setEasyScreen('format');
   else renderQueue();
   onQueueChanged();
+}
+
+clearBtn.addEventListener('click', clearProjectToStart);
+
+/*
+ * Post-export success sheet (Easy only): after the file is actually saved
+ * (save-picker stream finished) or downloaded (blob auto-download fired),
+ * celebrate briefly and offer Start new project vs Keep editing. Dismissing
+ * via Keep editing / Esc / backdrop resumes the project exactly as-is and
+ * never re-prompts until the next export. The completed-export session mark
+ * already stands; any later change clears it (scheduleProjectSave), making
+ * the project resumable again.
+ */
+let successSheetOpen = false;
+
+function showSuccessSheet(opts: {
+  audioOnly: boolean;
+  fileName: string;
+  bytes: number;
+  savedVia: ExportSaveKind;
+  canSaveAgain: boolean;
+}): void {
+  const copy = successSheetCopy(opts);
+  successTitle.textContent = copy.title;
+  successFile.textContent = copy.fileLine;
+  successMessage.textContent = copy.message;
+  successSaveAgainBtn.hidden = !opts.canSaveAgain;
+  successSheetOpen = true;
+  successSheet.hidden = false;
+  document.body.dataset.successSheet = '1';
+  setBackgroundInert(true, 'successSheet');
+  // Heading first: an accidental Enter can't start a new project.
+  successTitle.focus({ preventScroll: true });
+}
+
+function closeSuccessSheet(startNew: boolean): void {
+  if (!successSheetOpen) return;
+  successSheetOpen = false;
+  successSheet.hidden = true;
+  document.body.dataset.successSheet = '';
+  setBackgroundInert(false, 'successSheet');
+  if (startNew) {
+    clearProjectToStart();
+    modeVideoBtn.focus({ preventScroll: true });
+  } else {
+    mixBtn.focus({ preventScroll: true });
+  }
+}
+
+successKeepBtn.addEventListener('click', () => closeSuccessSheet(false));
+successNewBtn.addEventListener('click', () => closeSuccessSheet(true));
+successSaveAgainBtn.addEventListener('click', () => downloadFallbackBtn.click());
+successSheet.addEventListener('click', (ev) => {
+  if (ev.target === successSheet) closeSuccessSheet(false);
+});
+successSheet.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    closeSuccessSheet(false);
+    return;
+  }
+  if (ev.key !== 'Tab') return;
+  const focusables = Array.from(
+    successSheet.querySelectorAll<HTMLElement>('button:not(:disabled)'),
+  ).filter((el) => el.getClientRects().length > 0);
+  if (focusables.length === 0) {
+    ev.preventDefault();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (ev.shiftKey && (document.activeElement === first || document.activeElement === successTitle)) {
+    ev.preventDefault();
+    last.focus();
+  } else if (!ev.shiftKey && document.activeElement === last) {
+    ev.preventDefault();
+    first.focus();
+  }
 });
 
 // Window-wide file drag & drop
 window.addEventListener('dragenter', (e) => {
-  if (dragStartIndex === null && !isBusy && !resumeGateOpen && !focusedClipId && e.dataTransfer?.types.includes('Files')) {
+  if (dragStartIndex === null && !isBusy && !resumeGateOpen && !successSheetOpen && !focusedClipId && e.dataTransfer?.types.includes('Files')) {
     fileDragDepth++;
     dropOverlay.classList.add('visible');
   }
 });
 
 window.addEventListener('dragover', (e) => {
-  if (dragStartIndex === null && !isBusy && !resumeGateOpen && !focusedClipId && e.dataTransfer?.types.includes('Files')) {
+  if (dragStartIndex === null && !isBusy && !resumeGateOpen && !successSheetOpen && !focusedClipId && e.dataTransfer?.types.includes('Files')) {
     e.preventDefault();
   }
 });
@@ -3937,7 +4029,7 @@ window.addEventListener('dragleave', () => {
 window.addEventListener('drop', async (e) => {
   fileDragDepth = 0;
   dropOverlay.classList.remove('visible');
-  if (dragStartIndex !== null || isBusy || resumeGateOpen || focusedClipId) return;
+  if (dragStartIndex !== null || isBusy || resumeGateOpen || successSheetOpen || focusedClipId) return;
   const dropped = Array.from(e.dataTransfer?.files ?? []).map((file) => ({ file }));
   if (dropped.length) {
     e.preventDefault();
@@ -4177,6 +4269,9 @@ mixBtn.addEventListener('click', async () => {
   }
 
   const jobStart = performance.now();
+  // Easy success sheet, shown in finally once busy state settles. Set only
+  // after the file is saved (picker stream) or downloaded (blob), below.
+  let pendingSuccess: Parameters<typeof showSuccessSheet>[0] | null = null;
   const totalInputDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
   lastTrackedProgress = null;
   cancelCaptionJob(true);
@@ -4304,6 +4399,15 @@ mixBtn.addEventListener('click', async () => {
 
     finishSuccessUI(usedMode, fileName, blob, inbandHeaders);
     markProjectCompleted();
+    if (currentUiMode === 'simple') {
+      pendingSuccess = {
+        audioOnly: usedMode === 'audio-only',
+        fileName: saveHandle?.name ?? fileName,
+        bytes: bytesWritten,
+        savedVia: saveHandle ? 'picker' : 'download',
+        canSaveAgain: Boolean(blob),
+      };
+    }
     if (usedMode === 'audio-only') {
       chaptersBox.style.display = 'none';
       subtitlesBox.style.display = 'none';
@@ -4386,11 +4490,15 @@ mixBtn.addEventListener('click', async () => {
     activeWorker = null;
     activeAbort = null;
     setBusyState(false);
-    if (saveHandle && !/^Completed/.test(jobStatusLabel.textContent ?? '')) {
+    if (
+      saveHandle &&
+      !/^(Completed|Your (video|audio) is ready)/.test(jobStatusLabel.textContent ?? '')
+    ) {
       await removeEmptyOutput(saveHandle);
     }
     await releaseWakeLock();
     renderQueue();
+    if (pendingSuccess) showSuccessSheet(pendingSuccess);
   }
 });
 
@@ -5319,7 +5427,7 @@ advancedPrompt.addEventListener('keydown', (ev) => {
 });
 
 uiModeSegmented.addEventListener('click', (e) => {
-  if (isBusy || advancedPromptOpen) return;
+  if (isBusy || advancedPromptOpen || successSheetOpen) return;
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.seg-btn');
   if (!btn?.dataset.value) return;
   const val = btn.dataset.value as UiMode;
