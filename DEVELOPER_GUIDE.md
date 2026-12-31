@@ -209,3 +209,34 @@ flowchart LR
 ## Optional FFmpeg.wasm fallback
 
 `src/engine/ffmpegFallback.ts` is loaded via dynamic `import()` only when `probeVideoFile` throws an unsupported-format error and the user confirms (see `offerFfmpegFallback` in `src/main.ts`). It mounts the file with WORKERFS, converts to H.264/AAC MP4 using the single-threaded core (no COOP/COEP headers needed), and the result goes through the normal probe/join pipeline. The core is cached at runtime by Workbox (`ffmpeg-core` cache), not precached. It also powers the decode fix for undecodable audio (Dolby ec-3/ac-3): video packets copied untouched, audio converted to AAC. That audio-fix has no 2 GB cap — for large files only the AAC track is extracted in FFmpeg and the untouched video is stream-remuxed with it to an OPFS temp file (`clipjoin-converted-*`, deleted when the clip leaves the project; stale ones swept after 24 h). A full re-encode still cannot exceed ~2 GB because its output lives in FFmpeg's in-memory filesystem.
+
+---
+
+## 7. SEO & AI Search (GEO)
+
+ClipJoin competes for simple user-intent searches ("merge videos online free", "join videos no watermark", "extract audio from video"), not technical terms. Winning competitor language is plain: free, no watermark, no sign-up, no upload, 3 steps, FAQ, Reels/Shorts/WhatsApp use cases. Keep all claims honest: audio output is **M4A (AAC) / OGG fallback, never MP3** (MP3 is input-only); ClipJoin trims for WhatsApp Status but does **not** auto-split; no transitions/text overlays; very large files are device/browser dependent.
+
+### Keyword tiers
+
+- **Primary (world):** merge videos online free · video merger · join videos · combine videos into one · merge MP4 · video joiner · trim video online · extract audio from video · video to audio converter · merge MP3 files online · audio joiner · add intro and outro to video online free.
+- **India / mobile:** merge videos for Reels / YouTube Shorts / WhatsApp Status · merge videos without app · video joiner app (no install) · Android Chrome · wedding/birthday/lecture videos · free video editor for beginners · video merger India · join WhatsApp voice messages.
+- **Long-tail / AI questions:** best free tool to merge videos without watermark or upload · how to join videos on Android without app · how to extract audio from video free · tool to add intro outro to many YouTube videos · save song/voice from video · merge voice notes / podcast parts / audiobook chapters.
+
+### Where keywords are integrated
+
+- `index.html` head: title (61 chars), meta description (147 chars), keywords, canonical, robots (`max-image-preview:large`), OG/Twitter with `public/og-image.svg` (1200×630), `og:locale en_IN`.
+- `index.html` JSON-LD `@graph`: `WebApplication` (free offer INR 0, featureList), `FAQPage` (13 Q&A incl. the AI-question phrasings), `HowTo` (3 steps). No ratings/reviews (none exist — never invent them). FAQ answers must match the visible FAQ text.
+- Visible crawlable content (`.seo-content` in `index.html`): H2 + lead, 3 steps, feature/use-case cards, FAQ `<details>`. Visible below the fold on the Easy home (format) screen and in Advanced; hidden on Easy Add/Edit/Preview and in the focused editor so those screens stay one page. Brand H1 carries an sr-only keyword suffix.
+- `public/llms.txt`: plain summary for AI assistants — features, how-to, privacy, formats, honest limits, Q&A in users' exact question phrasing. Linked via `<link rel="alternate" type="text/plain">`.
+- `public/robots.txt`: allow all + explicit allow for GPTBot, OAI-SearchBot, ChatGPT-User, ClaudeBot, Claude-User, PerplexityBot, Perplexity-User, Google-Extended, CCBot; sitemap line. `public/sitemap.xml`: single URL, keep `lastmod` fresh on meaningful content changes.
+- PWA manifest (`vite.config.ts`), `package.json` description, README title/intro: same simple keyword language. README lists suggested GitHub topics — topics can't be set from code; Joel sets them in repo Settings.
+- CSP note: the JSON-LD block is a data block (`application/ld+json`), not executed script, so `script-src` and the inline boot-script hash are unaffected. Don't touch the boot script for SEO.
+
+### Joel's manual next steps (outside code)
+
+1. **Google Search Console**: add the property, verify (HTML tag or DNS), submit `sitemap.xml`, request indexing of `/`.
+2. **Bing Webmaster Tools**: same (Bing feeds several AI search surfaces).
+3. **GitHub repo**: set About description + topics from the README list; homepage URL = live app.
+4. **Custom domain** (consider): a short brand domain (e.g. clipjoin.app / clipjoin.in) builds trust and click-through vs a `*.vercel.app` subdomain; keep redirects + canonical updated if adopted.
+5. **Backlinks/content later**: genuine listings (Product Hunt, tool directories, India creator communities), and only then real content pages (e.g. `/merge-videos-for-reels`, `/extract-audio-from-video`) with unique helpful content — never thin doorway pages. Update sitemap + llms.txt when adding pages.
+6. Re-check Search Console queries monthly; fold real query phrasing back into FAQ/llms.txt.
