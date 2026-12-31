@@ -171,7 +171,7 @@ import {
   resumeLocateNewBtn,
   formatPortraitBtn,
   formatLandscapeBtn,
-  formatNextBtn,
+  formatAnnouncer,
   easyAddBtn,
   easyAddGrid,
   easyAddTotal,
@@ -278,6 +278,8 @@ let currentUiMode: UiMode = readInitialUiMode();
 type EasyScreen = 'format' | 'add' | 'edit' | 'merge';
 let easyScreen: EasyScreen = 'format';
 let focusedClipId: string | null = null;
+/** Pending auto-advance after tapping a format card (null = none). */
+let formatAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
 
 /* ---- Saved project: Resume / New project ---- */
 const SESSION_MARKER_KEY = 'cj-session-marker';
@@ -437,6 +439,11 @@ function relocateBanners(mode: UiMode): void {
 
 function applyUiMode(mode: UiMode, persist = false): void {
   const switching = mode !== currentUiMode;
+  if (switching && formatAdvanceTimer !== null) {
+    // A format tap's auto-advance must not fire after leaving Easy mode.
+    clearTimeout(formatAdvanceTimer);
+    formatAdvanceTimer = null;
+  }
   currentUiMode = mode;
   document.documentElement.dataset.ui = mode;
   document.body.dataset.ui = mode;
@@ -1924,7 +1931,6 @@ function updateEasyWizard(totalDur: number): void {
     btn.setAttribute('aria-checked', String(on));
     btn.disabled = isBusy;
   }
-  formatNextBtn.disabled = isBusy;
 
   // Top format switchers (Add / Edit / Preview; the focused editor's is
   // rebuilt with its header and already carries the current state).
@@ -3034,8 +3040,40 @@ function selectEasyFormat(format: EasyFormat): void {
   }
   scheduleProjectSave();
 }
-formatPortraitBtn.addEventListener('click', () => selectEasyFormat('portrait'));
-formatLandscapeBtn.addEventListener('click', () => selectEasyFormat('landscape'));
+/**
+ * First screen has no Next button: tapping a shape selects it and continues
+ * to Add on its own. A short beat lets the zoom (selected grows, other
+ * shrinks) be felt before advancing; reduced-motion advances almost at
+ * once. Extra taps during the beat are ignored, so navigation fires once.
+ * Tapping the already-selected card continues too (e.g. after Back).
+ */
+function chooseEasyFormat(format: EasyFormat): void {
+  if (isBusy || resumeGateOpen || formatAdvanceTimer !== null) return;
+  if (currentUiMode !== 'simple' || easyScreen !== 'format') return;
+  selectEasyFormat(format);
+  formatAnnouncer.textContent = `${format === 'portrait' ? 'Portrait' : 'Landscape'} selected. Add your videos.`;
+  const beat = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 60 : 450;
+  formatAdvanceTimer = setTimeout(() => {
+    formatAdvanceTimer = null;
+    if (currentUiMode === 'simple' && easyScreen === 'format' && !isBusy && !resumeGateOpen) {
+      setEasyScreen('add');
+    }
+  }, beat);
+}
+for (const [btn, format, other] of [
+  [formatPortraitBtn, 'portrait', formatLandscapeBtn],
+  [formatLandscapeBtn, 'landscape', formatPortraitBtn],
+] as const) {
+  btn.addEventListener('click', () => chooseEasyFormat(format));
+  btn.addEventListener('keydown', (e) => {
+    // Arrows only move focus between the two shapes; Enter/Space (native
+    // button click) confirms the focused shape and continues.
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      other.focus();
+    }
+  });
+}
 // Top switchers on Add / Edit / Preview (static slots) and in the focused
 // editor header (rebuilt per clip) all share one delegated handler.
 document.querySelectorAll<HTMLElement>('.easy-format-switch-slot').forEach((slot) => {
@@ -3045,7 +3083,6 @@ document.addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-easy-format]');
   if (btn?.dataset.easyFormat) selectEasyFormat(btn.dataset.easyFormat as EasyFormat);
 });
-formatNextBtn.addEventListener('click', () => setEasyScreen('add'));
 easyAddBtn.addEventListener('click', () => void openPicker('append'));
 addBackBtn.addEventListener('click', () => setEasyScreen('format'));
 addNextBtn.addEventListener('click', () => {
