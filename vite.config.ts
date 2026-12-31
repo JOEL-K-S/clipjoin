@@ -33,8 +33,8 @@ export default defineConfig({
         name: 'ClipJoin — Free Offline Video Merger & Lossless Intro/Outro Joiner',
         short_name: 'ClipJoin',
         description: 'Free offline, preview-free video merger & lossless intro/outro joiner with direct-to-disk streaming.',
-        theme_color: '#f5f5f7',
-        background_color: '#f5f5f7',
+        theme_color: '#F5F6F8',
+        background_color: '#F5F6F8',
         display: 'standalone',
         icons: [
           {

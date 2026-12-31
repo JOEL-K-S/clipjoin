@@ -4,8 +4,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
-  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#F5F6F8" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#101318" media="(prefers-color-scheme: dark)" />
   <title>ClipJoin — Free Offline Video Merger &amp; Lossless Intro/Outro Joiner</title>
   <meta name="description" content="Merge multiple videos in order offline with zero upload and no preview lag. Add a saved Intro and Outro to 2-hour+ videos using lossless packet copy or hardware WebCodecs re-encoding." />
   <meta name="keywords" content="merge videos offline, join mp4 lossless, lossless video combiner, add intro and outro to video, free video merger no upload, concatenate videos in browser, merge large videos without re-encoding, offline pwa video joiner, trim and merge mp4, combine mkv mov mp4 locally" />
@@ -84,9 +84,9 @@
     })();
   </script>
   <style>
-    html { background: #f5f5f7; color: #1d1d1f; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif; width: 100%; max-width: 100%; overflow-x: clip; }
+    html { background: #F5F6F8; color: #18212F; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif; width: 100%; max-width: 100%; overflow-x: clip; }
     body { width: 100%; max-width: 100%; overflow-x: clip; overscroll-behavior-x: none; }
-    html[data-theme='dark'] { background: #000000; color: #f5f5f7; }
+    html[data-theme='dark'] { background: #101318; color: #F4F6FA; }
     html[data-ui='simple'] .adv-only { display: none !important; }
     html[data-ui='advanced'] .easy-only { display: none !important; }
     .sf { width: 15px; height: 15px; flex-shrink: 0; }
@@ -94,20 +94,20 @@
     .boot-loader {
       position: fixed; inset: 0; z-index: 9999;
       display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
-      background: #f5f5f7; color: #6e6e73;
+      background: #F5F6F8; color: #747F8D;
       opacity: 0; visibility: hidden; pointer-events: none;
       transition: opacity 0.16s ease, visibility 0.16s ease;
     }
-    html[data-theme='dark'] .boot-loader { background: #000000; color: #98989d; }
+    html[data-theme='dark'] .boot-loader { background: #101318; color: #9AA6B5; }
     html[data-boot='loading'] .boot-loader { opacity: 1; visibility: visible; pointer-events: auto; }
     .boot-logo { border-radius: 12px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12); }
     .boot-spinner {
       width: 22px; height: 22px; border-radius: 50%;
       border: 2.5px solid rgba(128, 128, 128, 0.25);
-      border-top-color: #007aff;
+      border-top-color: #3288E8;
       animation: cj-boot-spin 0.75s linear infinite;
     }
-    html[data-theme='dark'] .boot-spinner { border-top-color: #0a84ff; }
+    html[data-theme='dark'] .boot-spinner { border-top-color: #4A9AFF; }
     @keyframes cj-boot-spin { to { transform: rotate(360deg); } }
   </style>
   <script type="application/ld+json">
@@ -303,15 +303,15 @@
   <div id="easyAlertSlot" class="easy-alert-slot easy-only" aria-live="polite"></div>
 
   <section class="easy-screen easy-format easy-only" aria-labelledby="easyFormatTitle">
-    <h2 id="easyFormatTitle" class="easy-title" tabindex="-1">Create</h2>
-    <div class="format-cards" role="radiogroup" aria-label="Make a video or audio">
+    <h2 id="easyFormatTitle" class="easy-title" tabindex="-1">What would you like to create?</h2>
+    <div class="format-cards" role="radiogroup" aria-label="Join videos or extract audio">
       <button type="button" class="format-card mode-video" id="modeVideoBtn" role="radio" aria-checked="true" data-output-kind="video">
         <span class="format-shape-wrap" aria-hidden="true">
           <span class="format-shape format-shape-landscape">
             <span class="format-play"></span>
           </span>
         </span>
-        <span class="format-name">Video</span>
+        <span class="format-name">Join Videos</span>
         <span class="format-size">Join &amp; trim videos</span>
       </button>
       <button type="button" class="format-card mode-audio" id="modeAudioBtn" role="radio" aria-checked="false" data-output-kind="audio">
@@ -320,14 +320,14 @@
             <svg class="sf mode-music" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5V6l10-2v11.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>
           </span>
         </span>
-        <span class="format-name">Audio</span>
+        <span class="format-name">Extract Audio</span>
         <span class="format-size">Songs, voice notes &amp; videos</span>
       </button>
     </div>
     <p class="easy-output-note" id="modeStartNote" role="status" hidden></p>
     <p class="easy-privacy">
       <svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>
-      <span>On your device only</span>
+      <span>Your files never leave this device.</span>
     </p>
     <p class="sr-only" id="formatAnnouncer" aria-live="polite"></p>
   </section>
@@ -536,6 +536,7 @@
         <h2>Export</h2>
       </div>
 
+            <p class="adv-group-label adv-only">Export settings</p>
       <div class="control-group adv-only">
         <span class="control-label">Output</span>
         <div class="segmented two-up" id="outputKindSegmented" role="radiogroup" aria-label="Output">
@@ -546,6 +547,47 @@
       </div>
 
       <div class="control-group adv-only">
+        <span class="control-label">Container</span>
+        <div class="segmented two-up" id="containerSegmented" role="radiogroup" aria-label="Container">
+          <button type="button" class="seg-btn is-active" data-value="mp4" aria-checked="true">MP4</button>
+          <button type="button" class="seg-btn" data-value="mkv" aria-checked="false">MKV</button>
+        </div>
+      </div>
+
+      <div class="control-group adv-only" id="reencodeOptions" style="display: none;">
+        <span class="control-label">Output Resolution</span>
+        <div class="segmented" id="resSegmented" role="radiogroup" aria-label="Output Resolution">
+          <button type="button" class="seg-btn is-active" data-value="auto" aria-checked="true">Auto</button>
+          <button type="button" class="seg-btn" data-value="1080p" aria-checked="false">1080p</button>
+          <button type="button" class="seg-btn" data-value="720p" aria-checked="false">720p</button>
+          <button type="button" class="seg-btn" data-value="4k" aria-checked="false">4K</button>
+        </div>
+      </div>
+
+      <div class="control-group adv-only" id="fpsOptions" style="display: none;">
+        <span class="control-label">Frame Rate (CFR)</span>
+        <div class="segmented" id="fpsSegmented" role="radiogroup" aria-label="Output Frame Rate">
+          <button type="button" class="seg-btn is-active" data-value="match" aria-checked="true">Match</button>
+          <button type="button" class="seg-btn" data-value="30" aria-checked="false">30</button>
+          <button type="button" class="seg-btn" data-value="60" aria-checked="false">60</button>
+          <button type="button" class="seg-btn" data-value="24" aria-checked="false">24</button>
+          <button type="button" class="seg-btn" data-value="vfr" aria-checked="false">VFR</button>
+        </div>
+      </div>
+
+      <div class="control-group adv-only" id="qualityOptions" style="display: none;">
+        <span class="control-label">Encoding Quality</span>
+        <div class="segmented" id="qualitySegmented" role="radiogroup" aria-label="Encoding Quality">
+          <button type="button" class="seg-btn" data-value="compact" aria-checked="false">Compact</button>
+          <button type="button" class="seg-btn" data-value="balanced" aria-checked="false">Balanced</button>
+          <button type="button" class="seg-btn is-active" data-value="high" aria-checked="true">High</button>
+        </div>
+      </div>
+
+      <details class="adv-settings adv-only">
+        <summary class="adv-settings-summary">Advanced settings</summary>
+        <div class="adv-settings-body">
+        <div class="control-group adv-only">
         <span class="control-label">Mixing Mode</span>
         <div class="segmented" id="modeSegmented" role="radiogroup" aria-label="Mixing Mode">
           <button type="button" class="seg-btn is-active" data-value="auto" aria-checked="true">Auto</button>
@@ -553,14 +595,6 @@
           <button type="button" class="seg-btn" data-value="reencode" aria-checked="false">Re-encode</button>
         </div>
         <p id="modeDesc" class="control-hint"></p>
-      </div>
-
-      <div class="control-group adv-only">
-        <span class="control-label">Container</span>
-        <div class="segmented two-up" id="containerSegmented" role="radiogroup" aria-label="Container">
-          <button type="button" class="seg-btn is-active" data-value="mp4" aria-checked="true">MP4</button>
-          <button type="button" class="seg-btn" data-value="mkv" aria-checked="false">MKV</button>
-        </div>
       </div>
 
       <div class="control-group adv-only">
@@ -604,35 +638,8 @@
         <span class="name-template-preview">→ <span id="namePreview"></span></span>
       </div>
 
-      <div class="control-group adv-only" id="reencodeOptions" style="display: none;">
-        <span class="control-label">Output Resolution</span>
-        <div class="segmented" id="resSegmented" role="radiogroup" aria-label="Output Resolution">
-          <button type="button" class="seg-btn is-active" data-value="auto" aria-checked="true">Auto</button>
-          <button type="button" class="seg-btn" data-value="1080p" aria-checked="false">1080p</button>
-          <button type="button" class="seg-btn" data-value="720p" aria-checked="false">720p</button>
-          <button type="button" class="seg-btn" data-value="4k" aria-checked="false">4K</button>
-        </div>
       </div>
-
-      <div class="control-group adv-only" id="fpsOptions" style="display: none;">
-        <span class="control-label">Frame Rate (CFR)</span>
-        <div class="segmented" id="fpsSegmented" role="radiogroup" aria-label="Output Frame Rate">
-          <button type="button" class="seg-btn is-active" data-value="match" aria-checked="true">Match</button>
-          <button type="button" class="seg-btn" data-value="30" aria-checked="false">30</button>
-          <button type="button" class="seg-btn" data-value="60" aria-checked="false">60</button>
-          <button type="button" class="seg-btn" data-value="24" aria-checked="false">24</button>
-          <button type="button" class="seg-btn" data-value="vfr" aria-checked="false">VFR</button>
-        </div>
-      </div>
-
-      <div class="control-group adv-only" id="qualityOptions" style="display: none;">
-        <span class="control-label">Encoding Quality</span>
-        <div class="segmented" id="qualitySegmented" role="radiogroup" aria-label="Encoding Quality">
-          <button type="button" class="seg-btn" data-value="compact" aria-checked="false">Compact</button>
-          <button type="button" class="seg-btn" data-value="balanced" aria-checked="false">Balanced</button>
-          <button type="button" class="seg-btn is-active" data-value="high" aria-checked="true">High</button>
-        </div>
-      </div>
+      </details>
 
       <div class="plan-badge" id="planBadge" style="display: none;" role="status">
         <span class="plan-dot" aria-hidden="true"></span>
