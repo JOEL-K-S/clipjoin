@@ -101,8 +101,8 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     onTelemetry,
   } = options;
 
-  if (clips.length < 2) {
-    throw new Error('Please add at least 2 videos to mix.');
+  if (clips.length === 0) {
+    throw new Error('Please add a video first.');
   }
 
   const startMs = performance.now();

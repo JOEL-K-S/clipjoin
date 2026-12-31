@@ -376,7 +376,7 @@ function applyUiMode(mode: UiMode, persist = false): void {
   relocateBanners(mode);
   if (mode === 'simple') {
     // Land somewhere sensible: busy -> Merge, enough videos -> Edit, else Format.
-    const landing: EasyScreen = isBusy ? 'merge' : clips.length >= 2 ? 'edit' : 'format';
+    const landing: EasyScreen = isBusy ? 'merge' : clips.length >= 1 ? 'edit' : 'format';
     if (switching || !document.documentElement.dataset.easyScreen) {
       easyScreen = landing;
     }
@@ -966,7 +966,7 @@ function estimateOutputBytes(): { bytes: number; label: string } {
 }
 
 function updateEstimateUI(): void {
-  if (clips.length < 2) {
+  if (clips.length < 1) {
     estimateRow.style.display = 'none';
     planBadge.style.display = 'none';
     updateNamePreview();
@@ -979,7 +979,7 @@ function updateEstimateUI(): void {
 }
 
 function updatePlanBadge(): void {
-  if (clips.length < 2 || !compat) {
+  if (clips.length < 1 || !compat) {
     planBadge.style.display = 'none';
     return;
   }
@@ -991,14 +991,16 @@ function updatePlanBadge(): void {
   if (currentUiMode === 'simple') {
     planLabel.textContent =
       plan.kind === 'lossless'
-        ? 'Ready — joins instantly, no quality loss'
+        ? clips.length === 1
+          ? 'Ready — saved instantly, no quality loss'
+          : 'Ready — joins instantly, no quality loss'
         : plan.kind === 'audio'
           ? 'Ready — video untouched, sound evened out'
           : 'Ready — ClipJoin will prepare your videos';
     const dims = easyFormatDimensions(selectedEasyFormat);
     planDetail.textContent =
       plan.kind === 'reencode'
-        ? `ClipJoin will fit everything into ${selectedEasyFormat === 'portrait' ? 'Portrait' : 'Landscape'} (${dims.width}×${dims.height}) for you.`
+        ? `ClipJoin will fit ${clips.length === 1 ? 'your video' : 'everything'} into ${selectedEasyFormat === 'portrait' ? 'Portrait' : 'Landscape'} (${dims.width}×${dims.height}) for you.`
         : 'This is the fastest way, and quality stays exactly as it is.';
     return;
   }
@@ -1013,7 +1015,7 @@ const snapCache = new Map<string, number[] | 'pending'>();
  * Computed in the background from the file index; re-renders the queue once known.
  */
 function losslessStartsFor(clip: ClipMetadata): number[] | null {
-  if (!compat || clips.length < 2) return null;
+  if (!compat || clips.length < 1) return null;
   // Audio-only re-encode still copies video packets, so the keyframe snap applies.
   if (describeExportPlan(activeExportConfig().mode, compat, planOptions()).kind === 'reencode') return null;
   if (!isClipTrimmed(clip)) return null;
@@ -1443,7 +1445,7 @@ function thumbHtml(clip: ClipMetadata): string {
  */
 function updateEasyWizard(totalDur: number): void {
   pruneThumbnails();
-  const ready = clips.length >= 2 && !isBusy;
+  const ready = clips.length >= 1 && !isBusy;
 
   for (const [btn, format] of [
     [formatPortraitBtn, 'portrait'],
@@ -1489,12 +1491,12 @@ function updateEasyWizard(totalDur: number): void {
       ? ''
       : `<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v4l2.5 2"/></svg><span>${clips.length} · ${fmtDuration(totalDur)}</span>`;
   addNextBtn.disabled = !ready;
-  addNextHint.textContent = clips.length >= 2 ? '' : 'Add 2+ videos';
+  addNextHint.textContent = clips.length >= 1 ? '' : 'Add a video';
   addBackBtn.disabled = isBusy;
 
   // Edit screen.
   editNextBtn.disabled = !ready;
-  editNextHint.textContent = clips.length >= 2 ? '' : 'Add 2+ videos';
+  editNextHint.textContent = clips.length >= 1 ? '' : 'Add a video';
   editBackBtn.disabled = isBusy;
 
   // Merge screen: visual sequence, format, length, approx size.
@@ -1513,9 +1515,16 @@ function updateEasyWizard(totalDur: number): void {
         ${selectedEasyFormat === 'portrait' ? 'Portrait' : 'Landscape'} ${dims.width}×${dims.height}
       </span>
       <span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v4l2.5 2"/></svg>${fmtDuration(totalDur)}</span>
-      ${clips.length >= 2 ? `<span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>${escapeHtml(estimateOutputBytes().label)}</span>` : ''}
+      ${clips.length >= 1 ? `<span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>${escapeHtml(estimateOutputBytes().label)}</span>` : ''}
     </div>`;
   mergeBackBtn.disabled = isBusy;
+  const mergeTitleText = easyMergeTitle.querySelector('span');
+  if (mergeTitleText) mergeTitleText.textContent = clips.length === 1 ? 'Make my video' : 'Merge';
+  easyMergeSummary.setAttribute('aria-label', clips.length === 1 ? 'Your video' : 'Videos to merge');
+  if (currentUiMode === 'simple') {
+    const mixLabel = mixBtn.querySelector('span');
+    if (mixLabel) mixLabel.textContent = clips.length === 1 ? 'Make my video' : 'Merge';
+  }
 }
 
 function renderQueue(): void {
@@ -1529,7 +1538,7 @@ function renderQueue(): void {
   $<HTMLSpanElement>('statSize').textContent = fmtSize(totalSize);
 
   clearBtn.disabled = isBusy || clips.length === 0;
-  mixBtn.disabled = isBusy || clips.length < 2;
+  mixBtn.disabled = isBusy || clips.length < 1;
   addIntroBtn.disabled = isBusy;
   batchBtn.disabled = isBusy;
   // Switching or deleting a profile mid-export would change the pins and name under the job.
@@ -1548,9 +1557,9 @@ function renderQueue(): void {
   if (currentUiMode === 'simple') {
     const exact = activeExactResolution();
     const exactMatch = exact ? clipsMatchExactSize(clips, exact.width, exact.height) : false;
-    if (clips.length < 2) {
+    if (clips.length < 1) {
       compatBanner.className = 'callout';
-      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add 2+ videos</div>`;
+      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add a video</div>`;
     } else if (exactMatch && (compat?.canPacketCopy || (compat?.inbandVideoOk && compat?.audioMatches))) {
       compatBanner.className = 'callout ok';
       compatBanner.innerHTML = `${ICONS.check}<div class="callout-body">Ready — no quality loss</div>`;
@@ -1558,9 +1567,12 @@ function renderQueue(): void {
       compatBanner.className = 'callout ok';
       compatBanner.innerHTML = `${ICONS.check}<div class="callout-body">Ready</div>`;
     }
-  } else if (clips.length < 2) {
+  } else if (clips.length < 1) {
     compatBanner.className = 'callout';
-    compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add at least two videos—such as an <strong>Intro</strong>, your <strong>Main</strong> video, and an <strong>Outro</strong>—to inspect compatibility.</div>`;
+    compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add a video to trim and export it on its own, or add an <strong>Intro</strong>, your <strong>Main</strong> video, and an <strong>Outro</strong> to join them.</div>`;
+  } else if (clips.length === 1) {
+    compatBanner.className = 'callout ok';
+    compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>Single video ready.</strong> Trim it, adjust the audio, then export — or add more videos to join them.</div>`;
   } else if (compat?.canPacketCopy) {
     compatBanner.className = 'callout ok';
     compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All ${clips.length} clips match ${escapeHtml(compat.referenceName)}.</strong> Instant lossless packet copy is ready with zero re-encoding.</div>`;
@@ -2360,11 +2372,11 @@ formatNextBtn.addEventListener('click', () => setEasyScreen('add'));
 easyAddBtn.addEventListener('click', () => void openPicker('append'));
 addBackBtn.addEventListener('click', () => setEasyScreen('format'));
 addNextBtn.addEventListener('click', () => {
-  if (clips.length >= 2) setEasyScreen('edit');
+  if (clips.length >= 1) setEasyScreen('edit');
 });
 editBackBtn.addEventListener('click', () => setEasyScreen('add'));
 editNextBtn.addEventListener('click', () => {
-  if (clips.length >= 2) setEasyScreen('merge');
+  if (clips.length >= 1) setEasyScreen('merge');
 });
 mergeBackBtn.addEventListener('click', () => {
   if (!isBusy) setEasyScreen('edit');
@@ -2539,7 +2551,7 @@ function runMixInWorker(
 }
 
 mixBtn.addEventListener('click', async () => {
-  if (clips.length < 2 || isBusy) return;
+  if (clips.length < 1 || isBusy) return;
 
   // Refuse jobs that can't succeed before the save dialog creates an output file.
   const cfg = activeExportConfig();
@@ -2604,7 +2616,7 @@ mixBtn.addEventListener('click', async () => {
   await acquireWakeLock();
 
   progressBox.classList.add('active');
-  jobStatusLabel.textContent = 'Mixing…';
+  jobStatusLabel.textContent = clips.length === 1 ? 'Making your video…' : 'Mixing…';
   chaptersBox.style.display = 'none';
   subtitlesBox.style.display = 'none';
   jobError.style.display = 'none';

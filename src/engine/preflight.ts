@@ -116,7 +116,7 @@ export function preflightMix(
   compat: CompatibilityReport,
   opts: PlanOptions = {},
 ): string | null {
-  if (clips.length < 2) return 'Please add at least 2 videos to mix.';
+  if (clips.length === 0) return 'Please add a video first.';
 
   const inbandCopy = Boolean(opts.inbandHeaders) && compat.inbandVideoOk && compat.audioMatches;
   if (mode === 'copy' && !compat.canPacketCopy && !inbandCopy) {
@@ -174,6 +174,7 @@ export function describeExportPlan(
   compat: CompatibilityReport,
   opts: PlanOptions = {},
 ): ExportPlan {
+  const single = compat.profiles.reduce((n, p) => n + p.clipCount, 0) === 1;
   const extras = [
     opts.matchLoudness ? 'Audio levels will be matched.' : '',
     opts.audioGain ? 'Per-clip audio gains applied.' : '',
@@ -200,7 +201,7 @@ export function describeExportPlan(
     return {
       kind: 'reencode',
       label: 'Full re-encode',
-      detail: `Videos will be fitted into exactly ${width}×${height}.${extras ? ` ${extras}` : ''}`,
+      detail: `${single ? 'Your video' : 'Videos'} will be fitted into exactly ${width}×${height}.${extras ? ` ${extras}` : ''}`,
     };
   }
   const inband = usesInbandHeaders(mode, compat, opts);
@@ -226,7 +227,9 @@ export function describeExportPlan(
     return {
       kind: 'lossless',
       label: 'Instant lossless',
-      detail: 'All clips match, so packets are copied as-is.',
+      detail: single
+        ? 'Your video is copied as-is, with no re-encoding.'
+        : 'All clips match, so packets are copied as-is.',
     };
   }
   if (inband) {
