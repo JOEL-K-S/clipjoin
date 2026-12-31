@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   clampDraggedTime,
+  dimmedSpans,
   dragRangeBounds,
   pointerXToTime,
   scaleDragDeltaSec,
@@ -38,6 +39,28 @@ describe('trimTimeline helpers', () => {
     // Shrinking a part keeps at least MIN_RANGE_SEC (0.1s).
     expect(clampDraggedTime(parts, 0, 'start', 25, 100)[0].start).toBe(19.9);
     expect(clampDraggedTime(parts, 1, 'end', 25, 100)[1].end).toBe(30.1);
+  });
+
+  it('dims everything outside the kept ranges, FCP style', () => {
+    expect(dimmedSpans([{ start: 0, end: 100 }], 100)).toEqual([]);
+    expect(dimmedSpans([{ start: 10, end: 80 }], 100)).toEqual([
+      [0, 10],
+      [80, 100],
+    ]);
+    expect(
+      dimmedSpans(
+        [
+          { start: 5, end: 20 },
+          { start: 30, end: 50 },
+        ],
+        60,
+      ),
+    ).toEqual([
+      [0, 5],
+      [20, 30],
+      [50, 60],
+    ]);
+    expect(dimmedSpans([], 60)).toEqual([[0, 60]]);
   });
 
   it('scales pixel drag delta 10x finer when Shift is held', () => {

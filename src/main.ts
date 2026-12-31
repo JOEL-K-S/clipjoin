@@ -317,7 +317,10 @@ function focusClip(clipId: string): void {
   document.documentElement.dataset.easyFocus = '1';
   document.body.dataset.easyFocus = '1';
   renderQueue();
-  clipRowEls.get(clipId)?.querySelector<HTMLButtonElement>('.easy-done-btn')?.focus();
+  // Start the editor at a stable scroll position; focusing Done must not
+  // yank the page down to it (that read as the window "jumping").
+  window.scrollTo({ top: 0 });
+  clipRowEls.get(clipId)?.querySelector<HTMLButtonElement>('.easy-done-btn')?.focus({ preventScroll: true });
 }
 
 /** Done: zoom back out to the small thumbnails. */
@@ -489,12 +492,13 @@ function syncPlaybackUI(ps: PlaybackState): void {
     }
     const peakEl = rowEl.querySelector<HTMLElement>('.clip-clipping-badge');
     if (peakEl) {
-      peakEl.style.display = playing && ps.clipping ? 'inline-flex' : 'none';
+      // Reserved slot + visibility: appearing must never reflow the audio row.
+      peakEl.classList.toggle('is-visible', playing && ps.clipping);
     }
     const errMsg = isThis && ps.status === 'error' ? ps.errorMessage : null;
     rowEl.querySelectorAll<HTMLElement>('.clip-preview-err, .trim-preview-err').forEach((errEl) => {
       errEl.textContent = errMsg ?? '';
-      errEl.style.display = errMsg ? 'inline' : 'none';
+      errEl.classList.toggle('is-visible', Boolean(errMsg));
     });
 
     const loaded = isThis && (ps.status === 'playing' || ps.status === 'paused');
@@ -514,8 +518,6 @@ function syncPlaybackUI(ps: PlaybackState): void {
       previewBtn.title = playing ? 'Pause preview' : 'Play preview';
       previewBtn.setAttribute('aria-label', previewBtn.title);
     }
-    const seekEl = rowEl.querySelector<HTMLInputElement>('.trim-preview-seek');
-    if (seekEl) seekEl.disabled = !loaded;
   });
   if (!attached) audioPreview.attachTo(null);
 }
@@ -523,10 +525,10 @@ function syncPlaybackUI(ps: PlaybackState): void {
 function updatePreviewTime(rowEl: HTMLElement | undefined, clipId: string, timeSec: number): void {
   const clip = clips.find((c) => c.id === clipId);
   if (!rowEl || !clip) return;
-  const seekEl = rowEl.querySelector<HTMLInputElement>('.trim-preview-seek');
-  if (seekEl && document.activeElement !== seekEl) seekEl.value = String(timeSec);
   const timeEl = rowEl.querySelector<HTMLElement>('.trim-preview-time');
-  if (timeEl) timeEl.textContent = `${fmtDuration(timeSec)} / ${fmtDuration(clip.durationSec)}`;
+  if (timeEl) {
+    timeEl.textContent = `${fmtTimestampInput(timeSec)} / ${fmtTimestampInput(clip.durationSec)}`;
+  }
 }
 
 const audioPreview = createAudioPreviewController({
@@ -1011,6 +1013,23 @@ function updatePlanBadge(): void {
 const snapCache = new Map<string, number[] | 'pending'>();
 
 /**
+ * Quiet one-line status under the timeline (reserved height, so text coming
+ * and going never moves the editor). Currently: lossless keyframe snap note.
+ */
+function updateTrimStatus(clip: ClipMetadata, starts: number[] | null): void {
+  const statusEl = clipRowEls.get(clip.id)?.querySelector<HTMLElement>('.trim-status');
+  if (!statusEl) return;
+  const ranges = getRanges(clip);
+  const notes = (starts ?? [])
+    .map((s, k) => (ranges[k] && ranges[k].start - s > 0.05 ? fmtTimestampInput(s) : null))
+    .filter((s): s is string => s !== null);
+  statusEl.textContent = notes.length
+    ? `Lossless cut starts at ${notes.join(', ')} (nearest keyframe)`
+    : '';
+  statusEl.classList.toggle('is-visible', notes.length > 0);
+}
+
+/**
  * Keyframe-snapped part starts for a clip when the export will be lossless, or null.
  * Computed in the background from the file index; re-renders the queue once known.
  */
@@ -1027,7 +1046,16 @@ function losslessStartsFor(clip: ClipMetadata): number[] | null {
   void losslessPartStarts(clip)
     .then((starts) => {
       snapCache.set(key, starts);
-      if (!isBusy) renderQueue();
+      if (isBusy) return;
+      // Patch the open editor in place. A full re-render here rebuilt the
+      // whole queue mid-trim — the main cause of the window "jumping".
+      const timeline = openTimelines.get(clip.id);
+      if (timeline && clipRowEls.has(clip.id)) {
+        timeline.setSnappedStarts(starts);
+        updateTrimStatus(clip, starts);
+      } else {
+        renderQueue();
+      }
     })
     .catch(() => snapCache.delete(key));
   return null;
@@ -1410,8 +1438,20 @@ function thumbnailFor(clip: ClipMetadata): string | null {
       thumbCache.delete(clip.id);
       return;
     }
-    thumbCache.set(clip.id, blob ? URL.createObjectURL(blob) : null);
-    if (currentUiMode === 'simple' && !isBusy && !focusedClipId) renderQueue();
+    const url = blob ? URL.createObjectURL(blob) : null;
+    thumbCache.set(clip.id, url);
+    if (currentUiMode !== 'simple' || isBusy) return;
+    if (focusedClipId === clip.id) {
+      // Late frame arriving inside the open editor: swap the poster and
+      // filmstrip in place (absolutely positioned, zero layout shift)
+      // instead of rebuilding the editor under the user's hands.
+      const rowEl = clipRowEls.get(clip.id);
+      const poster = rowEl?.querySelector<HTMLElement>('.trim-poster');
+      if (poster && url) poster.innerHTML = `<img class="trim-poster-img" src="${url}" alt="" />`;
+      openTimelines.get(clip.id)?.setFilmstrip(url);
+    } else if (!focusedClipId) {
+      renderQueue();
+    }
   });
   return null;
 }
@@ -1698,9 +1738,9 @@ function renderQueue(): void {
     if (clips.length >= 3 && i === clips.length - 1 && i !== refIdx) {
       tags += '<span class="tag tag-outro">Outro</span>';
     }
-    if (trimmed) {
-      tags += '<span class="tag tag-diff">Trimmed</span>';
-    }
+    // Always rendered, toggled in place: a tag appearing mid-trim must not
+    // change the header height and shove the editor down.
+    tags += `<span class="tag tag-diff tag-trimmed${trimmed ? '' : ' is-hidden'}">Trimmed</span>`;
     if (isAlreadyNormalized && mismatched.has(i) && currentUiMode === 'advanced') {
       tags += '<span class="tag tag-intro">Normalized</span>';
     } else if (mismatched.has(i) && currentUiMode === 'advanced') {
@@ -1742,8 +1782,8 @@ function renderQueue(): void {
     const gainDb = c.audioGainDb ?? 0;
     const isMuted = Boolean(c.audioMuted);
     const hasGain = c.hasAudio && (isMuted || Math.abs(gainDb) >= 0.05);
-    if (hasGain) {
-      tags += `<span class="tag tag-intro">${formatGainDb(gainDb, isMuted)}</span>`;
+    if (c.hasAudio) {
+      tags += `<span class="tag tag-intro tag-gain${hasGain ? '' : ' is-hidden'}">${formatGainDb(gainDb, isMuted)}</span>`;
     }
     const cueCount = c.captions?.length ?? 0;
     if (cueCount > 0) {
@@ -1751,31 +1791,75 @@ function renderQueue(): void {
     }
 
     const cfgMode = activeExportConfig().mode;
-    const gainRowHtml = c.hasAudio
-      ? `
-        <div class="clip-gain-row${cfgMode === 'copy' ? ' is-ignored' : ''}">
-          <button type="button" class="clip-play-btn" ${isBusy ? 'disabled' : ''} title="Preview clip audio with gain" aria-label="Preview clip audio with gain">
-            ${ICONS.play}
-          </button>
+    /**
+     * One aligned audio row, FCP-inspector style: speaker (mute) · slider ·
+     * fixed-width dB readout · reserved peak slot · reset pill. The drawer
+     * version drops the play button (the transport bar owns playback) and
+     * the "Gain" word (the speaker icon says it).
+     */
+    const makeGainRow = (inDrawer: boolean) =>
+      c.hasAudio
+        ? `
+        <div class="clip-gain-row${inDrawer ? ' is-drawer' : ''}${cfgMode === 'copy' ? ' is-ignored' : ''}">
+          ${inDrawer ? '' : `<button type="button" class="clip-play-btn" ${isBusy ? 'disabled' : ''} title="Preview clip audio with gain" aria-label="Preview clip audio with gain">${ICONS.play}</button>`}
           <button type="button" class="clip-mute-btn${isMuted ? ' is-muted' : ''}" ${isBusy ? 'disabled' : ''} title="${isMuted ? 'Unmute clip audio' : 'Mute clip audio'}" aria-label="${isMuted ? 'Unmute clip audio' : 'Mute clip audio'}" aria-pressed="${isMuted}">
             ${isMuted ? ICONS.volumeMuted : ICONS.volume}
           </button>
-          <span class="clip-gain-label">Gain</span>
-          <input type="range" class="clip-gain-slider" min="${MIN_GAIN_DB}" max="${MAX_GAIN_DB}" step="0.5" value="${gainDb}" ${isBusy || isMuted ? 'disabled' : ''} aria-label="Audio gain for ${escapeHtml(c.name)} (dB)" />
+          ${inDrawer ? '' : '<span class="clip-gain-label">Gain</span>'}
+          <input type="range" class="clip-gain-slider" min="${MIN_GAIN_DB}" max="${MAX_GAIN_DB}" step="0.5" value="${gainDb}" ${isBusy || isMuted ? 'disabled' : ''} aria-label="Audio volume for ${escapeHtml(c.name)} (dB)" />
           <span class="clip-gain-val">${formatGainDb(gainDb, isMuted)}</span>
-          <span class="clip-clipping-badge" style="display: none;" title="Audio peaks exceed 0 dBFS — lower gain to avoid clipping">Peak!</span>
-          <button type="button" class="clip-gain-reset" ${isBusy || !hasGain ? 'disabled' : ''} title="Reset audio gain to 0 dB">0 dB</button>
-          ${cfgMode === 'copy' && hasGain ? '<span class="clip-gain-note" title="Switch to Auto mode to apply per-clip gain while keeping video lossless">Ignored in Lossless</span>' : ''}
-          <span class="clip-preview-err" style="display: none;"></span>
+          <span class="clip-clipping-badge" title="Audio peaks exceed 0 dBFS — lower the volume to avoid clipping">Peak</span>
+          <button type="button" class="clip-gain-reset" ${isBusy || !hasGain ? 'disabled' : ''} title="Reset audio volume to 0 dB">0 dB</button>
+          <span class="clip-gain-note" title="Switch to Auto mode to apply per-clip volume while keeping video lossless">${cfgMode === 'copy' && hasGain ? 'Ignored in Lossless' : ''}</span>
+          <span class="clip-preview-err"></span>
         </div>`
-      : '';
+        : '';
 
+    /** Gain/mute changes patch the row in place — never a queue re-render. */
     const bindGainRow = (host: HTMLElement) => {
       const playBtn = host.querySelector<HTMLButtonElement>('.clip-play-btn');
       const muteBtn = host.querySelector<HTMLButtonElement>('.clip-mute-btn');
       const gainSlider = host.querySelector<HTMLInputElement>('.clip-gain-slider');
       const gainValEl = host.querySelector<HTMLSpanElement>('.clip-gain-val');
       const gainResetBtn = host.querySelector<HTMLButtonElement>('.clip-gain-reset');
+      const gainNoteEl = host.querySelector<HTMLSpanElement>('.clip-gain-note');
+
+      const syncGainRow = () => {
+        const muted = Boolean(c.audioMuted);
+        const db = c.audioGainDb ?? 0;
+        const adjusted = c.hasAudio && (muted || Math.abs(db) >= 0.05);
+        if (muteBtn) {
+          muteBtn.classList.toggle('is-muted', muted);
+          muteBtn.innerHTML = muted ? ICONS.volumeMuted : ICONS.volume;
+          muteBtn.title = muted ? 'Unmute clip audio' : 'Mute clip audio';
+          muteBtn.setAttribute('aria-label', muteBtn.title);
+          muteBtn.setAttribute('aria-pressed', String(muted));
+        }
+        if (gainSlider) {
+          gainSlider.disabled = isBusy || muted;
+          if (document.activeElement !== gainSlider) gainSlider.value = String(db);
+        }
+        if (gainValEl) gainValEl.textContent = formatGainDb(db, muted);
+        if (gainResetBtn) {
+          gainResetBtn.disabled = isBusy || !adjusted;
+          if (document.activeElement === gainResetBtn && gainResetBtn.disabled) {
+            muteBtn?.focus({ preventScroll: true });
+          }
+        }
+        if (gainNoteEl) {
+          gainNoteEl.textContent =
+            activeExportConfig().mode === 'copy' && adjusted ? 'Ignored in Lossless' : '';
+        }
+        const gainTag = row.querySelector<HTMLElement>('.tag-gain');
+        if (gainTag) {
+          gainTag.textContent = formatGainDb(db, muted);
+          gainTag.classList.toggle('is-hidden', !adjusted);
+        }
+        audioPreview.setLiveGain(c);
+        updateModeDescription();
+        updateEstimateUI();
+        onQueueChanged();
+      };
 
       playBtn?.addEventListener('click', () => {
         if (isBusy) return;
@@ -1786,33 +1870,26 @@ function renderQueue(): void {
       muteBtn?.addEventListener('click', () => {
         if (isBusy) return;
         c.audioMuted = !c.audioMuted;
-        audioPreview.setLiveGain(c);
-        recomputeAndRender();
+        syncGainRow();
       });
 
       gainSlider?.addEventListener('input', () => {
         const nextDb = Number(gainSlider.value);
         c.audioGainDb = Math.abs(nextDb) < 0.05 ? undefined : nextDb;
-        if (gainValEl) gainValEl.textContent = formatGainDb(c.audioGainDb ?? 0, c.audioMuted);
-        if (gainResetBtn) gainResetBtn.disabled = isBusy || (!c.audioMuted && c.audioGainDb === undefined);
-        audioPreview.setLiveGain(c);
-        updateEstimateUI();
-      });
-
-      gainSlider?.addEventListener('change', () => {
-        recomputeAndRender();
+        syncGainRow();
       });
 
       gainResetBtn?.addEventListener('click', () => {
         if (isBusy) return;
         c.audioGainDb = undefined;
         c.audioMuted = undefined;
-        audioPreview.setLiveGain(c);
-        recomputeAndRender();
+        syncGainRow();
       });
     };
 
-    const showInlineGain = currentUiMode === 'advanced';
+    // Advanced shows the compact gain row inline; once the editor opens, the
+    // audio row moves inside it (one row, never two).
+    const showInlineGain = currentUiMode === 'advanced' && !trimOpen;
     const trimActive = trimOpen || trimmed || (currentUiMode === 'simple' && hasGain);
 
     const isFocused = currentUiMode === 'simple' && focusedClipId === c.id;
@@ -1833,19 +1910,19 @@ function renderQueue(): void {
           ${tags}
         </div>
         <div class="clip-specs">
-          <span>${durSpec}</span>
+          <span class="clip-spec-dur">${durSpec}</span>
           <span>${c.width ?? '?'}×${c.height ?? '?'}</span>
           <span class="adv-only">${codecTxt}${c.fps ? ` · ${c.fps} fps` : ''}</span>
           <span class="adv-only">${audioTxt}</span>
           <span>${fmtSize(c.sizeBytes)}</span>
         </div>
-        ${showInlineGain ? gainRowHtml : ''}
+        ${showInlineGain ? makeGainRow(false) : ''}
       </div>
       <div class="row-controls">
         ${currentUiMode === 'advanced' ? matchButtonHtml : ''}
         ${currentUiMode === 'advanced' ? pinButtonHtml : ''}
         ${isFocused
-          ? `<button type="button" class="easy-done-btn" ${isBusy ? 'disabled' : ''} title="Done editing"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10.5 4 4L16 6"/></svg><span>Done</span></button>`
+          ? ''
           : `<button type="button" class="row-icon-btn trim-btn ${trimActive ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim, audio &amp; captions" aria-label="Trim, audio and captions">${ICONS.scissors}</button>`}
         <button type="button" class="row-icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move up" aria-label="Move up">${ICONS.up}</button>
         <button type="button" class="row-icon-btn down-btn" ${i === clips.length - 1 || isBusy ? 'disabled' : ''} title="Move down" aria-label="Move down">${ICONS.down}</button>
@@ -1901,72 +1978,257 @@ function renderQueue(): void {
     row.querySelector('.rm-btn')?.addEventListener('click', () => removeClip(i));
 
     if (trimOpen) {
+      /*
+       * Final Cut Pro-style editor, one column, fixed geometry:
+       * header (Easy) -> viewer -> transport -> timeline -> status ->
+       * audio -> exact ranges (Advanced) -> footer. Every trim/gain change
+       * patches this DOM in place; the queue is never re-rendered while the
+       * editor is open, so the window cannot jump, resize, or lose focus.
+       */
       const drawer = document.createElement('div');
       drawer.className = 'trim-drawer';
       const ranges = getRanges(c);
       const dis = isBusy ? 'disabled' : '';
       const snapped = losslessStartsFor(c);
-      const rangeRows = ranges
-        .map(
-          (r, k) => `
-        <div class="trim-range" data-range="${k}">
-          <span class="trim-range-label">Part ${k + 1}</span>
-          <label class="trim-field">
-            <span>Start</span>
-            <input type="text" class="trim-input trim-start-input" value="${fmtTimestampInput(r.start)}" ${dis} />
-          </label>
-          <label class="trim-field">
-            <span>End</span>
-            <input type="text" class="trim-input trim-end-input" value="${fmtTimestampInput(r.end)}" ${dis} />
-          </label>
-          ${
-            ranges.length > 1
-              ? `<button type="button" class="row-icon-btn trim-range-remove" ${dis} title="Remove part ${k + 1}" aria-label="Remove part ${k + 1}">${ICONS.close}</button>`
-              : ''
-          }
-          ${
-            snapped && snapped[k] !== undefined && r.start - snapped[k] > 0.05
-              ? `<span class="trim-snap-hint" title="Lossless cuts can only start on a keyframe">Lossless cut starts at ${fmtTimestampInput(snapped[k])}</span>`
-              : ''
-          }
-        </div>`,
-        )
-        .join('');
-      const canAdd = !isBusy && suggestNextRange(c) !== null;
       const previewAt = frameTimes.get(c.id) ?? ranges[0].start;
+      const aspect = c.width && c.height ? c.width / c.height : 16 / 9;
+      const cachedThumb = thumbCache.get(c.id);
+      const filmstripUrl = typeof cachedThumb === 'string' ? cachedThumb : null;
+
       drawer.innerHTML = `
+        ${
+          isFocused
+            ? `<div class="editor-head">
+                 <span class="editor-title" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
+                 <button type="button" class="easy-done-btn" ${dis} title="Done editing">${ICONS.checkMark}<span>Done</span></button>
+               </div>`
+            : ''
+        }
         <div class="trim-preview">
-          <div class="trim-preview-stage">
+          <div class="trim-preview-stage" style="--clip-aspect: ${aspect}; aspect-ratio: ${aspect};">
+            <div class="trim-poster">${thumbHtml(c)}</div>
             <button type="button" class="trim-preview-big" ${dis} title="Play preview" aria-label="Play preview">${ICONS.play}</button>
+            <span class="trim-preview-err" role="alert"></span>
           </div>
-          <div class="trim-preview-bar">
-            <button type="button" class="trim-preview-play" ${dis} title="Play preview" aria-label="Play preview">${ICONS.play}</button>
-            <input type="range" class="trim-preview-seek" min="0" max="${c.durationSec}" step="0.05" value="${previewAt}" disabled aria-label="Seek preview of ${escapeHtml(c.name)}" />
-            <span class="trim-preview-time">${fmtDuration(previewAt)} / ${fmtDuration(c.durationSec)}</span>
+          <div class="trim-transport">
+            <span class="trim-transport-side" aria-hidden="true"></span>
+            <div class="trim-transport-btns">
+              <button type="button" class="trim-transport-btn trim-skip-start" ${dis} title="Go to start of kept video" aria-label="Go to start of kept video">${ICONS.skipStart}</button>
+              <button type="button" class="trim-transport-btn trim-preview-play" ${dis} title="Play preview" aria-label="Play preview">${ICONS.play}</button>
+              <button type="button" class="trim-transport-btn trim-skip-end" ${dis} title="Go to end of kept video" aria-label="Go to end of kept video">${ICONS.skipEnd}</button>
+            </div>
+            <span class="trim-preview-time">${fmtTimestampInput(previewAt)} / ${fmtTimestampInput(c.durationSec)}</span>
           </div>
-          <p class="trim-preview-note">Source preview. Lossless export may start at an earlier keyframe, and fades or final encoding can differ.</p>
-          <span class="trim-preview-err" role="alert" style="display: none;"></span>
         </div>
-        <div class="trim-ranges">${rangeRows}</div>
-        ${!showInlineGain ? gainRowHtml : ''}
+        <div class="trim-timeline-slot"></div>
+        <div class="trim-status" role="status"></div>
+        ${
+          !showInlineGain
+            ? c.hasAudio
+              ? makeGainRow(true)
+              : `<div class="clip-gain-row is-drawer is-silent"><span class="clip-mute-btn is-muted" aria-hidden="true">${ICONS.volumeMuted}</span><span class="clip-gain-silent">No audio</span></div>`
+            : ''
+        }
+        <div class="trim-ranges"></div>
         <div class="trim-actions">
-          <button type="button" class="trim-add-btn" ${canAdd ? '' : 'disabled'} title="Keep another part of this clip">+ Add part</button>
-          <span class="trim-summary">Keeping ${fmtDuration(trimmedDur)} of ${fmtDuration(c.durationSec)}${
-            ranges.length > 1 ? ` in ${ranges.length} parts` : ''
-          }</span>
-          <button type="button" class="trim-reset-btn" ${isBusy || !trimmed ? 'disabled' : ''}>Reset</button>
+          <button type="button" class="trim-add-btn" title="Keep another part of this clip">${ICONS.plus}<span>Part</span></button>
+          <span class="trim-summary">${ICONS.scissors}<span class="trim-summary-text"></span></span>
+          <button type="button" class="trim-reset-btn" title="Reset trim to the whole video">${ICONS.reset}<span>Reset</span></button>
         </div>
+        <p class="trim-preview-note adv-only">Source preview. Lossless export may start at an earlier keyframe, and fades or final encoding can differ.</p>
         <div class="trim-frame adv-only">
           <label class="trim-field">
             <span>Frame at</span>
-            <input type="text" class="trim-input trim-frame-input" value="${fmtTimestampInput(frameTimes.get(c.id) ?? ranges[0].start)}" />
+            <input type="text" class="trim-input trim-frame-input" value="${fmtTimestampInput(previewAt)}" />
           </label>
           <button type="button" class="trim-frame-btn" data-format="jpeg" title="Save this frame as a JPG thumbnail">Save JPG</button>
           <button type="button" class="trim-frame-btn" data-format="png" title="Save this frame as a lossless PNG">Save PNG</button>
           <span class="trim-frame-status" role="status"></span>
         </div>
       `;
-      if (!showInlineGain) bindGainRow(drawer);
+      if (!showInlineGain && c.hasAudio) bindGainRow(drawer);
+      drawer.querySelector('.easy-done-btn')?.addEventListener('click', unfocusClip);
+
+      const summaryTextEl = drawer.querySelector('.trim-summary-text') as HTMLSpanElement;
+      const addPartBtn = drawer.querySelector('.trim-add-btn') as HTMLButtonElement;
+      const resetBtn = drawer.querySelector('.trim-reset-btn') as HTMLButtonElement;
+      const rangesHost = drawer.querySelector('.trim-ranges') as HTMLDivElement;
+      const timecodeEl = drawer.querySelector('.trim-preview-time') as HTMLSpanElement;
+      const frameInput = drawer.querySelector('.trim-frame-input') as HTMLInputElement;
+      const frameStatus = drawer.querySelector('.trim-frame-status') as HTMLSpanElement;
+
+      const summaryText = (rs: typeof ranges) => {
+        const kept = rs.reduce((acc, r) => acc + Math.max(0, r.end - r.start), 0);
+        return `Keeping ${fmtDuration(kept)} of ${fmtDuration(c.durationSec)}${rs.length > 1 ? ` · ${rs.length} parts` : ''}`;
+      };
+
+      /** Exact Start/End fields (Advanced). Rebuilt only on structural changes. */
+      const buildRangeRows = () => {
+        const current = getRanges(c);
+        rangesHost.innerHTML = current
+          .map(
+            (r, k) => `
+          <div class="trim-range" data-range="${k}">
+            <span class="trim-range-label">Part ${k + 1}</span>
+            <label class="trim-field">
+              <span>Start</span>
+              <input type="text" class="trim-input trim-start-input" value="${fmtTimestampInput(r.start)}" ${dis} aria-label="Part ${k + 1} start" />
+            </label>
+            <label class="trim-field">
+              <span>End</span>
+              <input type="text" class="trim-input trim-end-input" value="${fmtTimestampInput(r.end)}" ${dis} aria-label="Part ${k + 1} end" />
+            </label>
+            ${
+              current.length > 1
+                ? `<button type="button" class="row-icon-btn trim-range-remove" ${dis} title="Remove part ${k + 1}" aria-label="Remove part ${k + 1}">${ICONS.close}</button>`
+                : '<span class="trim-range-spacer" aria-hidden="true"></span>'
+            }
+          </div>`,
+          )
+          .join('');
+        rangesHost.querySelectorAll<HTMLInputElement>('.trim-input').forEach((input) => {
+          input.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              commitFromInputs();
+              input.blur();
+            }
+          });
+        });
+        rangesHost.querySelectorAll<HTMLButtonElement>('.trim-range-remove').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const k = Number((btn.closest('.trim-range') as HTMLElement).dataset.range);
+            applyRanges(
+              getRanges(c).filter((_, idx) => idx !== k),
+              { structural: true },
+            );
+          });
+        });
+      };
+
+      /**
+       * Refresh everything around the editor after a trim change, in place:
+       * summary, buttons, row specs/tags, plan/estimate, Easy totals, session.
+       * No queue re-render — scroll, focus and geometry stay exactly put.
+       */
+      const refreshTrimChrome = (initial = false) => {
+        const current = getRanges(c);
+        summaryTextEl.textContent = summaryText(current);
+        addPartBtn.disabled = isBusy || suggestNextRange(c) === null;
+        resetBtn.disabled = isBusy || !isClipTrimmed(c);
+        // A button disabling itself under focus drops focus to <body> and
+        // the browser may scroll; hand focus to a stable neighbor instead.
+        if (document.activeElement === addPartBtn && addPartBtn.disabled) {
+          resetBtn.focus({ preventScroll: true });
+        } else if (document.activeElement === resetBtn && resetBtn.disabled) {
+          addPartBtn.focus({ preventScroll: true });
+        }
+        const kept = clipTrimmedDuration(c);
+        const durText = isClipTrimmed(c)
+          ? `${fmtDuration(kept)} / ${fmtDuration(c.durationSec)}`
+          : fmtDuration(c.durationSec);
+        const specDur = row.querySelector('.clip-spec-dur');
+        if (specDur) specDur.textContent = durText;
+        const thumbDur = row.querySelector('.clip-thumb-btn .easy-thumb-dur');
+        if (thumbDur) thumbDur.textContent = durText;
+        row.querySelector('.tag-trimmed')?.classList.toggle('is-hidden', !isClipTrimmed(c));
+        const trimBtn = row.querySelector('.trim-btn');
+        trimBtn?.classList.toggle('is-active', trimOpen || isClipTrimmed(c));
+        if (!initial) {
+          compat = clips.length > 0 ? analyzeCompatibility(clips) : null;
+          updateModeDescription();
+          updateEstimateUI();
+          updateEasyWizard(clips.reduce((acc, clip) => acc + clipTrimmedDuration(clip), 0));
+          onQueueChanged();
+        }
+        // Keyframe snap for the new ranges: cached value now, async patch later.
+        updateTrimStatus(c, losslessStartsFor(c));
+      };
+
+      let timeline: TrimTimelineHandle;
+      const applyRanges = (
+        next: typeof ranges,
+        opts: { structural?: boolean; fromTimeline?: boolean } = {},
+      ) => {
+        setRanges(c, next);
+        audioPreview.updateClipRanges(c);
+        if (!opts.fromTimeline) timeline.setRanges(getRanges(c));
+        if (opts.structural) {
+          const focusWasInRanges = rangesHost.contains(document.activeElement);
+          buildRangeRows();
+          if (focusWasInRanges) addPartBtn.focus({ preventScroll: true });
+        }
+        else {
+          // Sync exact fields without rebuilding them (focus stays put).
+          const current = getRanges(c);
+          rangesHost.querySelectorAll<HTMLDivElement>('.trim-range').forEach((el, k) => {
+            const startInput = el.querySelector<HTMLInputElement>('.trim-start-input');
+            const endInput = el.querySelector<HTMLInputElement>('.trim-end-input');
+            if (startInput && current[k]) {
+              startInput.value = fmtTimestampInput(current[k].start);
+              startInput.defaultValue = startInput.value;
+            }
+            if (endInput && current[k]) {
+              endInput.value = fmtTimestampInput(current[k].end);
+              endInput.defaultValue = endInput.value;
+            }
+          });
+        }
+        refreshTrimChrome();
+      };
+
+      const commitFromInputs = () => {
+        const current = getRanges(c);
+        const next = Array.from(rangesHost.querySelectorAll<HTMLDivElement>('.trim-range')).map(
+          (el, k) => {
+            const startInput = el.querySelector('.trim-start-input') as HTMLInputElement;
+            const endInput = el.querySelector('.trim-end-input') as HTMLInputElement;
+            const start = parseTimestampInput(startInput.value, current[k]?.start ?? 0);
+            const end = parseTimestampInput(endInput.value, current[k]?.end ?? c.durationSec);
+            return { start, end: Math.max(end, start + 0.1) };
+          },
+        );
+        if (next.length) applyRanges(next);
+      };
+
+      // Commit when focus leaves the exact fields (or on Enter), not on every
+      // field's change event: re-rendering between Start and End steals focus.
+      rangesHost.addEventListener('focusout', (ev) => {
+        const next = ev.relatedTarget as Node | null;
+        if (next && rangesHost.contains(next)) return;
+        const edited = Array.from(rangesHost.querySelectorAll<HTMLInputElement>('.trim-input')).some(
+          (el) => el.value !== el.defaultValue,
+        );
+        if (edited) commitFromInputs();
+      });
+
+      addPartBtn.addEventListener('click', () => {
+        const extra = suggestNextRange(c);
+        if (!extra) return;
+        applyRanges([...getRanges(c), extra], { structural: true });
+      });
+
+      resetBtn.addEventListener('click', () => {
+        applyRanges([{ start: 0, end: c.durationSec }], { structural: true });
+      });
+
+      /** Move playhead + timecode + preview frame together, layout untouched. */
+      let lastSeekAt = 0;
+      const showFrameAt = (t: number, seekPreview = true) => {
+        const clamped = clampFrameTime(c, t);
+        frameTimes.set(c.id, clamped);
+        timeline?.setFrameTime(clamped);
+        timecodeEl.textContent = `${fmtTimestampInput(clamped)} / ${fmtTimestampInput(c.durationSec)}`;
+        if (document.activeElement !== frameInput) frameInput.value = fmtTimestampInput(clamped);
+        if (seekPreview) {
+          const now = performance.now();
+          if (now - lastSeekAt > 70) {
+            lastSeekAt = now;
+            audioPreview.seek(c.id, clamped);
+          }
+        }
+        return clamped;
+      };
 
       const togglePreview = () => {
         if (isBusy) return;
@@ -1975,114 +2237,50 @@ function renderQueue(): void {
       };
       drawer.querySelector('.trim-preview-big')?.addEventListener('click', togglePreview);
       drawer.querySelector('.trim-preview-play')?.addEventListener('click', togglePreview);
-      drawer.querySelector<HTMLInputElement>('.trim-preview-seek')?.addEventListener('input', (ev) => {
-        audioPreview.seek(c.id, Number((ev.target as HTMLInputElement).value));
+      drawer.querySelector('.trim-skip-start')?.addEventListener('click', () => {
+        showFrameAt(getRanges(c)[0].start);
+      });
+      drawer.querySelector('.trim-skip-end')?.addEventListener('click', () => {
+        const current = getRanges(c);
+        showFrameAt(current[current.length - 1].end);
       });
 
-      const commitTrim = () => {
-        const next = Array.from(drawer.querySelectorAll<HTMLDivElement>('.trim-range')).map((el, k) => {
-          const startInput = el.querySelector('.trim-start-input') as HTMLInputElement;
-          const endInput = el.querySelector('.trim-end-input') as HTMLInputElement;
-          const start = parseTimestampInput(startInput.value, ranges[k].start);
-          const end = parseTimestampInput(endInput.value, ranges[k].end);
-          return { start, end: Math.max(end, start + 0.1) };
-        });
-        setRanges(c, next);
-        audioPreview.updateClipRanges(c);
-        recomputeAndRender();
-      };
-
-      // Commit when focus leaves the trim box (or on Enter), not on every field's
-      // change event: re-rendering between Start and End would steal the user's focus.
-      drawer.addEventListener('focusout', (ev) => {
-        const next = ev.relatedTarget as Node | null;
-        if (next && drawer.contains(next)) return;
-        const edited = Array.from(drawer.querySelectorAll<HTMLInputElement>('.trim-range .trim-input')).some(
-          (el) => el.value !== el.defaultValue,
-        );
-        if (edited) commitTrim();
-      });
-      drawer.querySelectorAll<HTMLInputElement>('.trim-range .trim-input').forEach((input) => {
-        input.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter') {
-            ev.preventDefault();
-            commitTrim();
-          }
-        });
-      });
-
-      drawer.querySelectorAll<HTMLButtonElement>('.trim-range-remove').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const k = Number((btn.closest('.trim-range') as HTMLElement).dataset.range);
-          setRanges(
-            c,
-            ranges.filter((_, idx) => idx !== k),
-          );
-          audioPreview.updateClipRanges(c);
-          recomputeAndRender();
-        });
-      });
-
-      (drawer.querySelector('.trim-add-btn') as HTMLButtonElement).addEventListener('click', () => {
-        const extra = suggestNextRange(c);
-        if (!extra) return;
-        setRanges(c, [...ranges, extra]);
-        audioPreview.updateClipRanges(c);
-        recomputeAndRender();
-      });
-
-      const frameInput = drawer.querySelector('.trim-frame-input') as HTMLInputElement;
-      const frameStatus = drawer.querySelector('.trim-frame-status') as HTMLSpanElement;
-      const summaryEl = drawer.querySelector('.trim-summary') as HTMLSpanElement;
-      const rangeEls = Array.from(drawer.querySelectorAll<HTMLDivElement>('.trim-range'));
-
-      const timeline = createTrimTimeline({
+      timeline = createTrimTimeline({
         durationSec: c.durationSec,
         ranges,
         snappedStarts: snapped,
-        frameTime: frameTimes.get(c.id) ?? ranges[0].start,
+        frameTime: previewAt,
         disabled: isBusy,
+        filmstripUrl,
         onLiveChange: (next, changedIndex, edge) => {
-          const rangeEl = rangeEls[changedIndex];
-          if (rangeEl) {
-            const targetInput = rangeEl.querySelector<HTMLInputElement>(
-              edge === 'start' ? '.trim-start-input' : '.trim-end-input',
-            );
-            if (targetInput) targetInput.value = fmtTimestampInput(next[changedIndex][edge]);
-          }
-          const liveSum = next.reduce((acc, item) => acc + Math.max(0, item.end - item.start), 0);
-          summaryEl.textContent = `Keeping ${fmtDuration(liveSum)} of ${fmtDuration(c.durationSec)}${
-            next.length > 1 ? ` in ${next.length} parts` : ''
-          }`;
+          // Trimming takes over the viewer: pause playback so the playhead
+          // and timecode follow the dragged edge, not the playing clock.
+          const ps = audioPreview.getState();
+          if (ps.clipId === c.id && ps.status === 'playing') audioPreview.pause();
+          summaryTextEl.textContent = summaryText(next);
+          const rangeEl = rangesHost.querySelectorAll<HTMLDivElement>('.trim-range')[changedIndex];
+          const targetInput = rangeEl?.querySelector<HTMLInputElement>(
+            edge === 'start' ? '.trim-start-input' : '.trim-end-input',
+          );
+          if (targetInput) targetInput.value = fmtTimestampInput(next[changedIndex][edge]);
+          // The viewer follows the edge being dragged, like FCP trimming.
+          showFrameAt(next[changedIndex][edge]);
         },
         onCommit: (next) => {
-          const activeHandle = (document.activeElement as HTMLElement | null)?.closest('.trim-timeline') === timeline.element
-            ? (document.activeElement as HTMLElement).dataset.handle
-            : undefined;
-          setRanges(c, next);
-          audioPreview.updateClipRanges(c);
-          recomputeAndRender();
-          if (activeHandle) {
-            queueList.children[i]
-              ?.querySelector<HTMLButtonElement>(`.trim-tl-handle[data-handle="${activeHandle}"]`)
-              ?.focus();
-          }
+          applyRanges(next, { fromTimeline: true });
         },
         onFrameTimeChange: (t) => {
-          const clamped = clampFrameTime(c, t);
-          frameTimes.set(c.id, clamped);
-          frameInput.value = fmtTimestampInput(clamped);
-          audioPreview.seek(c.id, clamped);
+          showFrameAt(t);
+          openCaptionEditors.get(c.id)?.highlightTime(clampFrameTime(c, t));
         },
       });
       openTimelines.set(c.id, timeline);
-      drawer.prepend(timeline.element);
+      drawer.querySelector('.trim-timeline-slot')?.appendChild(timeline.element);
+      buildRangeRows();
+      refreshTrimChrome(true);
 
       frameInput.addEventListener('change', () => {
-        const clamped = clampFrameTime(c, parseTimestampInput(frameInput.value, ranges[0].start));
-        frameTimes.set(c.id, clamped);
-        timeline.setFrameTime(clamped);
-        audioPreview.seek(c.id, clamped);
+        showFrameAt(parseTimestampInput(frameInput.value, getRanges(c)[0].start));
       });
       frameInput.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') {
@@ -2092,56 +2290,49 @@ function renderQueue(): void {
       });
       drawer.querySelectorAll<HTMLButtonElement>('.trim-frame-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const t = clampFrameTime(c, parseTimestampInput(frameInput.value, ranges[0].start));
+          const t = clampFrameTime(c, parseTimestampInput(frameInput.value, getRanges(c)[0].start));
           frameTimes.set(c.id, t);
           frameInput.value = fmtTimestampInput(t);
           void saveFrame(c, t, btn.dataset.format === 'png' ? 'png' : 'jpeg', frameStatus);
         });
       });
 
-      (drawer.querySelector('.trim-reset-btn') as HTMLButtonElement).addEventListener('click', () => {
-        setRanges(c, [{ start: 0, end: c.durationSec }]);
-        audioPreview.updateClipRanges(c);
-        recomputeAndRender();
-      });
-
-      const captionEditor = mountCaptionEditor(drawer, c, {
-        isBusy,
-        activeJob: activeCaptionJob,
-        errorForClip: captionErrors.get(c.id) ?? null,
-        selectedModelId: selectedCaptionModel,
-        onModelChange: (modelId) => {
-          selectedCaptionModel = modelId;
-          try {
-            localStorage.setItem(CAPTION_MODEL_KEY, modelId);
-          } catch {
-            // storage unavailable
-          }
-        },
-        onGenerate: (targetClip) => {
-          void startCaptionGeneration(targetClip);
-        },
-        onCancelGenerate: () => {
-          captionAbort?.abort();
-        },
-        onRefresh: () => {
-          recomputeAndRender();
-        },
-        onInlineChange: () => {
-          onQueueChanged();
-          updateEmbedCaptionsControl();
-        },
-        onSeek: (targetClip, timeSec) => {
-          const clamped = clampFrameTime(targetClip, timeSec);
-          frameTimes.set(targetClip.id, clamped);
-          timeline.setFrameTime(clamped);
-          frameInput.value = fmtTimestampInput(clamped);
-          audioPreview.seek(targetClip.id, clamped);
-          openCaptionEditors.get(targetClip.id)?.highlightTime(clamped);
-        },
-        getCursorSec: () => frameTimes.get(c.id) ?? ranges[0].start,
-      });
-      openCaptionEditors.set(c.id, captionEditor);
+      // Captions are an Advanced tool; Easy stays viewer/trim/audio/Done.
+      if (currentUiMode === 'advanced') {
+        const captionEditor = mountCaptionEditor(drawer, c, {
+          isBusy,
+          activeJob: activeCaptionJob,
+          errorForClip: captionErrors.get(c.id) ?? null,
+          selectedModelId: selectedCaptionModel,
+          onModelChange: (modelId) => {
+            selectedCaptionModel = modelId;
+            try {
+              localStorage.setItem(CAPTION_MODEL_KEY, modelId);
+            } catch {
+              // storage unavailable
+            }
+          },
+          onGenerate: (targetClip) => {
+            void startCaptionGeneration(targetClip);
+          },
+          onCancelGenerate: () => {
+            captionAbort?.abort();
+          },
+          onRefresh: () => {
+            recomputeAndRender();
+          },
+          onInlineChange: () => {
+            onQueueChanged();
+            updateEmbedCaptionsControl();
+          },
+          onSeek: (targetClip, timeSec) => {
+            const clamped = showFrameAt(timeSec);
+            openCaptionEditors.get(targetClip.id)?.highlightTime(clamped);
+          },
+          getCursorSec: () => frameTimes.get(c.id) ?? getRanges(c)[0].start,
+        });
+        openCaptionEditors.set(c.id, captionEditor);
+      }
 
       row.appendChild(drawer);
     }
