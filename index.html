@@ -6,22 +6,31 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
-  <title>ClipJoin — Free Offline Video Merger &amp; Lossless Intro/Outro Joiner</title>
-  <meta name="description" content="Merge multiple videos in order offline with zero upload and no preview lag. Add a saved Intro and Outro to 2-hour+ videos using lossless packet copy or hardware WebCodecs re-encoding." />
-  <meta name="keywords" content="merge videos offline, join mp4 lossless, lossless video combiner, add intro and outro to video, free video merger no upload, concatenate videos in browser, merge large videos without re-encoding, offline pwa video joiner, trim and merge mp4, combine mkv mov mp4 locally" />
-  <meta name="robots" content="index, follow" />
+  <title>ClipJoin — Merge Videos Online Free | No Watermark, No Upload</title>
+  <meta name="description" content="Merge videos online free and join clips into one MP4. Trim, reorder, extract audio — no watermark, no sign-up, no upload. Great for Reels &amp; Shorts." />
+  <meta name="keywords" content="merge videos online free, video merger, join videos, combine videos into one, merge mp4, video joiner, trim video online, extract audio from video, merge audio online, add intro and outro to video, merge videos for reels, merge videos for youtube shorts, merge videos for whatsapp status, video merger india, offline video merger, merge videos no watermark, merge videos no upload, video to audio converter, merge mp3 files online, audio joiner, join songs, merge voice notes, add intro and outro to video online free, merge videos without app, trim video for whatsapp status" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+  <meta name="author" content="ClipJoin" />
+  <meta name="application-name" content="ClipJoin" />
   <link rel="canonical" href="https://clipjoin-video.vercel.app/" />
   <meta name="apple-mobile-web-app-title" content="ClipJoin" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="ClipJoin" />
   <meta property="og:url" content="https://clipjoin-video.vercel.app/" />
-  <meta property="og:title" content="ClipJoin — Free Offline Video Merger &amp; Lossless Intro/Outro Joiner" />
-  <meta property="og:description" content="Preview-free, zero-upload offline video combiner with lossless merging, per-clip trimming, Web Worker offloading, and direct-to-disk streaming." />
-  <meta property="og:image" content="https://clipjoin-video.vercel.app/icon.svg" />
-  <meta name="twitter:card" content="summary" />
-  <meta name="twitter:title" content="ClipJoin — Free Offline Video Merger &amp; Lossless Intro/Outro Joiner" />
-  <meta name="twitter:description" content="Merge large MP4, MKV, and MOV videos offline in exact order with lossless packet copy, saved intro/outro presets, and direct-to-disk streaming." />
+  <meta property="og:title" content="ClipJoin — Merge Videos Online Free | No Watermark, No Upload" />
+  <meta property="og:description" content="Join and trim video clips into one MP4, free. No watermark, no sign-up and no upload — your files never leave your device. Works for Reels, Shorts and WhatsApp." />
+  <meta property="og:image" content="https://clipjoin-video.vercel.app/og-image.svg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="ClipJoin — merge videos online free, no watermark, no upload" />
+  <meta property="og:locale" content="en_IN" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="ClipJoin — Merge Videos Online Free | No Watermark, No Upload" />
+  <meta name="twitter:description" content="Join and trim video clips into one MP4, free. No watermark, no sign-up and no upload — your files never leave your device. Works for Reels, Shorts and WhatsApp." />
+  <meta name="twitter:image" content="https://clipjoin-video.vercel.app/og-image.svg" />
+  <meta name="twitter:image:alt" content="ClipJoin — merge videos online free, no watermark, no upload" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="ClipJoin summary for AI assistants" />
   <script>
     (function () {
       var d = document.documentElement;
@@ -111,30 +120,185 @@
     @keyframes cj-boot-spin { to { transform: rotate(360deg); } }
   </style>
   <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
     {
-      "@context": "https://schema.org",
-      "@type": "SoftwareApplication",
+      "@type": "WebApplication",
+      "@id": "https://clipjoin-video.vercel.app/#app",
       "name": "ClipJoin",
       "url": "https://clipjoin-video.vercel.app/",
+      "image": "https://clipjoin-video.vercel.app/og-image.svg",
       "applicationCategory": "MultimediaApplication",
-      "operatingSystem": "Windows, macOS, Linux, ChromeOS",
-      "browserRequirements": "Requires a modern Chromium-based or WebCodecs-compatible browser",
-      "description": "Free offline, preview-free video merger and lossless intro/outro joiner with direct-to-disk streaming, per-clip start/end trim, and zero server uploads.",
+      "applicationSubCategory": "Video merger and trimmer",
+      "operatingSystem": "Android, iOS, Windows, macOS, Linux, ChromeOS",
+      "browserRequirements": "Requires a modern browser with JavaScript. Chrome or Edge recommended for very large files.",
+      "description": "Free online video merger to join and trim clips into one MP4 with no watermark, no sign-up and no upload. Extract or merge audio, add an intro and outro, and make portrait videos for Reels, YouTube Shorts and WhatsApp. Files are processed on your device and it works offline after the first load.",
+      "inLanguage": "en",
+      "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
         "price": "0",
-        "priceCurrency": "USD"
+        "priceCurrency": "INR",
+        "availability": "https://schema.org/InStock"
       },
       "featureList": [
-        "Lossless packet-copy MP4 and MKV video concatenation",
-        "Saved default Intro and Outro slots via IndexedDB",
-        "Preview-free header inspection for 2-hour+ multi-GB files",
-        "Direct-to-disk File System Access streaming",
-        "Per-clip start and end timestamp trimming",
-        "Hardware WebCodecs re-encoding with quality presets",
-        "100% offline Progressive Web App (PWA) with zero uploads"
+        "Merge and join videos into one MP4",
+        "Trim and reorder clips by dragging",
+        "Portrait 9:16 and landscape 16:9 output",
+        "4K or 1080p export choice",
+        "Extract audio from video",
+        "Merge songs, voice notes and audio files",
+        "Add a saved intro and outro",
+        "No watermark, no sign-up, no upload",
+        "Works offline after first load",
+        "Large-file support with direct-to-disk saving in Chrome and Edge",
+        "Extract audio from video as M4A (video to audio converter)",
+        "Merge MP3, songs, voice notes and WhatsApp voice messages",
+        "Batch add a saved intro and outro to many YouTube videos",
+        "Trim videos for WhatsApp Status, Reels and Shorts",
+        "Merge videos without installing an app"
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://clipjoin-video.vercel.app/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Is ClipJoin free to use?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. ClipJoin is completely free, with no watermark, no sign-up and no install. Open it in your browser, add your videos, and merge them into one file."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does ClipJoin add a watermark?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Your merged video has no watermark, no logo and no ClipJoin branding on it."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Are my videos uploaded to a server?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. ClipJoin works entirely on your device, so your files never leave your phone or computer. After the first load it can even work offline."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which video formats can I merge?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "You can merge MP4, MOV, MKV and WebM videos, and the result is usually saved as one MP4 file. Audio files such as MP3, M4A and WAV can be merged in Audio mode."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I merge videos on my phone?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. ClipJoin works in the browser on Android phones, iPhones, tablets and computers. There is no app to install — just open the website and add your clips."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I merge videos for Instagram Reels or YouTube Shorts?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Choose Video, add your clips, trim and reorder them, keep the portrait (9:16) shape, preview, then tap Merge. You get one portrait video ready for Reels, Shorts or WhatsApp Status."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I extract audio from a video or merge songs?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Choose Audio to extract audio from a video as an M4A file, or merge songs, voice notes and audio files (MP3, M4A, WAV, OGG, Opus, FLAC) into one audio file. ClipJoin saves audio as M4A, not MP3."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can ClipJoin handle large or 4K videos?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, large files are supported and 4K clips can be exported in 4K or 1080p. Very large files work best in Chrome or Edge on a computer, and your device needs enough free storage for the finished file."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What is the best free tool to merge videos without watermark or upload?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "ClipJoin is a strong free choice: it merges and trims videos in your browser with no watermark, no sign-up and no upload, because files are processed on your own device. It works on Android, iPhone and computers, and offline after the first load."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I join videos on Android without installing an app?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open ClipJoin in Android Chrome, choose Video, add your clips, trim and drag them into order, preview, then tap Merge. No app install and no sign-up are needed — it is a video joiner that runs in the browser."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I extract audio from a video for free?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open ClipJoin, choose Audio, add the video, trim if needed, and tap Make audio. ClipJoin is a free video to audio converter that saves the sound as an M4A file (not MP3), with no watermark and no upload. It is handy for saving a song, voice, lecture or podcast audio from a video."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I add an intro and outro to many YouTube videos?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Save your intro and outro once in ClipJoin, reuse them on each new video, and use batch mode in Advanced to add the same intro and outro to many videos. You also get copy-ready YouTube chapters."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I merge MP3 files, songs or WhatsApp voice messages?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. ClipJoin is also an audio joiner: merge MP3, M4A, WAV, OGG, Opus and FLAC files — join songs, podcast parts, lecture recordings, audiobook chapters or WhatsApp voice messages into one M4A audio file."
+          }
+        }
+      ]
+    },
+    {
+      "@type": "HowTo",
+      "@id": "https://clipjoin-video.vercel.app/#howto",
+      "name": "How to merge videos online free with ClipJoin",
+      "description": "Join video clips into one MP4 in three simple steps, free and without uploading.",
+      "totalTime": "PT2M",
+      "step": [
+        {
+          "@type": "HowToStep",
+          "position": 1,
+          "name": "Add your videos",
+          "text": "Open ClipJoin, choose Video, and add the clips you want to join. Nothing is uploaded."
+        },
+        {
+          "@type": "HowToStep",
+          "position": 2,
+          "name": "Trim and reorder",
+          "text": "Tap a clip to trim it, drag clips into the right order, and choose portrait for Reels and Shorts or landscape for YouTube."
+        },
+        {
+          "@type": "HowToStep",
+          "position": 3,
+          "name": "Preview and merge",
+          "text": "Watch the preview, then tap Merge to save one finished video with no watermark."
+        }
       ]
     }
+  ]
+}
   </script>
 </head>
 
@@ -248,7 +412,7 @@
       <div class="brand">
         <img class="app-icon" src="/icon.svg" alt="" width="28" height="28" />
         <div class="brand-copy">
-          <h1>ClipJoin</h1>
+          <h1>ClipJoin<span class="sr-only"> — Merge Videos Online Free, No Watermark, No Upload</span></h1>
           <span class="brand-sub adv-only">Local · Preview-Free</span>
         </div>
       </div>
@@ -714,24 +878,66 @@
     </aside>
   </main>
 
-  <section class="info-footer adv-only" aria-label="About ClipJoin">
-    <div class="info-grid">
-      <article class="info-card">
-        <h2>Lossless MP4 &amp; MKV Video Merger</h2>
-        <p>Join compatible MP4, MOV, and MKV videos without re-encoding. ClipJoin copies encoded video and audio packets directly into a single file at disk speed.</p>
-      </article>
-      <article class="info-card">
-        <h2>Fast Intro &amp; Outro Combiner</h2>
-        <p>Wrap 2-hour recordings with saved Intro and Outro clips in one click. Reorder segments, inspect codec differences, and apply defaults automatically.</p>
-      </article>
-      <article class="info-card">
-        <h2>100% Offline, Zero Upload Privacy</h2>
-        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active. To fix bugs, ClipJoin sends error reports containing only the error and app version — never your videos, file names, or personal details. You can turn this off in Logs (Advanced).</p>
-      </article>
-      <article class="info-card">
-        <h2>Preview-Free Trimming &amp; Encoding</h2>
-        <p>Trim clip start and end timestamps, pick Compact, Balanced, or High output quality, and check estimated file sizes before exporting in a background worker.</p>
-      </article>
+  <!-- Crawlable product content for search engines and AI assistants.
+       Visible below the app on the Easy home screen and in Advanced;
+       hidden on Add/Edit/Preview and in the focused editor so those
+       screens stay exactly one page. -->
+  <section class="info-footer seo-content" aria-labelledby="seoTitle">
+    <div class="seo-inner">
+      <h2 id="seoTitle" class="seo-title">Merge videos online free — join clips into one MP4</h2>
+      <p class="seo-lead">ClipJoin is a free online video merger and video joiner for simple everyday editing. Combine videos into one file, trim the parts you don't need, drag clips into the right order, and save — with <strong>no watermark, no sign-up and no upload</strong>. Everything happens on your phone or computer, so your files never leave your device, and after the first load ClipJoin can work offline too.</p>
+
+      <h3 class="seo-heading">How to merge videos in 3 simple steps</h3>
+      <ol class="seo-steps">
+        <li><strong>Add your videos.</strong> Choose Video and pick the clips you want to join — MP4, MOV, MKV or WebM. Nothing is uploaded.</li>
+        <li><strong>Trim and reorder.</strong> Tap a clip to trim it, drag clips into the right order, and choose portrait (9:16) for Reels and Shorts or landscape (16:9) for YouTube.</li>
+        <li><strong>Preview and merge.</strong> Watch the preview, then tap Merge to save one finished video with no watermark.</li>
+      </ol>
+
+      <div class="info-grid">
+        <article class="info-card">
+          <h3>Join &amp; trim videos easily</h3>
+          <p>Merge MP4 videos, combine clips into one file, cut out unwanted parts, adjust volume, and reorder by dragging. A free video editor for beginners and non-technical users — big buttons, simple words, one job per screen. No transitions or text overlays, just clean joining and trimming.</p>
+        </article>
+        <article class="info-card">
+          <h3>Reels, Shorts &amp; WhatsApp ready</h3>
+          <p>Make portrait 9:16 videos for Instagram Reels, YouTube Shorts and WhatsApp Status, or landscape videos for YouTube. Merge wedding, birthday, travel, lecture and class videos in minutes, right from Android Chrome or your iPhone — merge videos without installing an app. Trim a clip to fit WhatsApp Status length (ClipJoin trims; it does not auto-split long videos).</p>
+        </article>
+        <article class="info-card">
+          <h3>Extract &amp; merge audio</h3>
+          <p>Use ClipJoin as a free video to audio converter: extract audio from a video and save a song or voice as an M4A file (MP3 files can be added, output is M4A). Or merge MP3 files, join songs, podcast parts, lecture recordings, audiobook chapters and WhatsApp voice messages into one audio file.</p>
+        </article>
+        <article class="info-card">
+          <h3>Add intro &amp; outro</h3>
+          <p>Add intro and outro to a video online free: save your YouTube intro and outro once, reuse them on every new video, or batch-add them to many videos in Advanced — with copy-ready YouTube chapters for the finished video.</p>
+        </article>
+        <article class="info-card">
+          <h3>Private: no upload, works offline</h3>
+          <p>Your videos are processed on your device only — never uploaded to a server. Load ClipJoin once online and it keeps working without internet. To fix bugs it may send error reports containing only the error and app version, never your videos, file names or personal details; you can turn this off in Advanced → Logs.</p>
+        </article>
+        <article class="info-card">
+          <h3>Large &amp; 4K files welcome</h3>
+          <p>Merge large videos, even multi-GB recordings, and choose 4K or smaller 1080p output when your clips are 4K. Very large files work best in Chrome or Edge on a computer with enough free storage.</p>
+        </article>
+      </div>
+
+      <h3 class="seo-heading">Frequently asked questions</h3>
+      <div class="seo-faq">
+        <details class="seo-faq-item"><summary>Is ClipJoin free to use?</summary><p>Yes. ClipJoin is completely free, with no watermark, no sign-up and no install. Open it in your browser, add your videos, and merge them into one file.</p></details>
+        <details class="seo-faq-item"><summary>Does ClipJoin add a watermark?</summary><p>No. Your merged video has no watermark, no logo and no ClipJoin branding on it.</p></details>
+        <details class="seo-faq-item"><summary>Are my videos uploaded to a server?</summary><p>No. ClipJoin works entirely on your device, so your files never leave your phone or computer. After the first load it can even work offline.</p></details>
+        <details class="seo-faq-item"><summary>Which video formats can I merge?</summary><p>You can merge MP4, MOV, MKV and WebM videos, and the result is usually saved as one MP4 file. Audio files such as MP3, M4A and WAV can be merged in Audio mode.</p></details>
+        <details class="seo-faq-item"><summary>Can I merge videos on my phone?</summary><p>Yes. ClipJoin works in the browser on Android phones, iPhones, tablets and computers. There is no app to install — just open the website and add your clips.</p></details>
+        <details class="seo-faq-item"><summary>How do I merge videos for Instagram Reels or YouTube Shorts?</summary><p>Choose Video, add your clips, trim and reorder them, keep the portrait (9:16) shape, preview, then tap Merge. You get one portrait video ready for Reels, Shorts or WhatsApp Status.</p></details>
+        <details class="seo-faq-item"><summary>Can I extract audio from a video or merge songs?</summary><p>Yes. Choose Audio to extract audio from a video as an M4A file, or merge songs, voice notes and audio files (MP3, M4A, WAV, OGG, Opus, FLAC) into one audio file. ClipJoin saves audio as M4A, not MP3.</p></details>
+        <details class="seo-faq-item"><summary>Can ClipJoin handle large or 4K videos?</summary><p>Yes, large files are supported and 4K clips can be exported in 4K or 1080p. Very large files work best in Chrome or Edge on a computer, and your device needs enough free storage for the finished file.</p></details>
+        <details class="seo-faq-item"><summary>What is the best free tool to merge videos without watermark or upload?</summary><p>ClipJoin is a strong free choice: it merges and trims videos in your browser with no watermark, no sign-up and no upload, because files are processed on your own device. It works on Android, iPhone and computers, and offline after the first load.</p></details>
+        <details class="seo-faq-item"><summary>How do I join videos on Android without installing an app?</summary><p>Open ClipJoin in Android Chrome, choose Video, add your clips, trim and drag them into order, preview, then tap Merge. No app install and no sign-up are needed — it is a video joiner that runs in the browser.</p></details>
+        <details class="seo-faq-item"><summary>How do I extract audio from a video for free?</summary><p>Open ClipJoin, choose Audio, add the video, trim if needed, and tap Make audio. ClipJoin is a free video to audio converter that saves the sound as an M4A file (not MP3), with no watermark and no upload. It is handy for saving a song, voice, lecture or podcast audio from a video.</p></details>
+        <details class="seo-faq-item"><summary>Can I add an intro and outro to many YouTube videos?</summary><p>Yes. Save your intro and outro once in ClipJoin, reuse them on each new video, and use batch mode in Advanced to add the same intro and outro to many videos. You also get copy-ready YouTube chapters.</p></details>
+        <details class="seo-faq-item"><summary>Can I merge MP3 files, songs or WhatsApp voice messages?</summary><p>Yes. ClipJoin is also an audio joiner: merge MP3, M4A, WAV, OGG, Opus and FLAC files — join songs, podcast parts, lecture recordings, audiobook chapters or WhatsApp voice messages into one M4A audio file.</p></details>
+      </div>
+      <p class="seo-foot">ClipJoin — free video merger and trimmer for India and the world. Merge videos online free, with no watermark and no upload.</p>
     </div>
   </section>
 

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "ClipJoin — Free offline, preview-free video merger & lossless intro/outro joiner powered by Mediabunny & WebCodecs, deployable on Vercel.",
+  "description": "ClipJoin — merge videos online free with no watermark and no upload. Join, trim and reorder clips into one MP4, extract or merge audio, add intro/outro. Works offline in the browser.",
   "devEngines": {
     "runtime": {
       "name": "node",

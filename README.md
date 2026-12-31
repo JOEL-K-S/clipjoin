@@ -1,8 +1,10 @@
-# ClipJoin
+# ClipJoin — Merge Videos Online Free (No Watermark, No Upload)
 
 **Live App:** [https://clipjoin-video.vercel.app](https://clipjoin-video.vercel.app/)
 
-**ClipJoin — Free Offline Video Merger & Lossless Intro/Outro Joiner.** A **zero-install, preview-free, offline-capable** web application for concatenating multiple videos in exact order (e.g., adding a saved **Intro** and **Outro** to a **2-hour main video**), hosted on **Vercel** with **no Python and no FFmpeg installation required**.
+**ClipJoin is a free online video merger and video joiner**: combine videos into one MP4, trim and reorder clips, extract audio from a video, merge songs and voice notes, or add a saved intro and outro — with **no watermark, no sign-up and no upload**. Files are processed entirely on your device (phone, tablet or computer), it works offline after the first load, and portrait output is ready for Instagram Reels, YouTube Shorts and WhatsApp Status. Under the hood it is a zero-install, offline-capable web app that can also concatenate a saved **Intro** and **Outro** onto a **2-hour main video** losslessly, hosted on **Vercel** with **no Python and no FFmpeg installation required**.
+
+**Suggested GitHub topics:** `video-merger` · `merge-videos` · `video-joiner` · `trim-video` · `extract-audio` · `no-watermark` · `offline` · `pwa` · `webcodecs` · `video-editor`
 
 > **Optional format fallback:** if a file's container isn't readable by your browser, ClipJoin can offer (with your consent) to convert it to MP4 using [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm). The ~31 MB core is downloaded only on first use, then cached for offline use. Full re-encode inputs over 2 GB are not supported, but fixing undecodable audio (e.g. Dolby ec-3) works at any size: only the audio is converted and the video is stream-remuxed to disk untouched. `@ffmpeg/core` is GPL-2.0-or-later licensed.
 

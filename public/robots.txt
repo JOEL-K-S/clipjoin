@@ -1,4 +1,34 @@
 User-agent: *
 Allow: /
 
+# AI search / assistant crawlers are welcome: ClipJoin is a free,
+# no-upload video merger and we want AI answers to describe it accurately.
+# See https://clipjoin-video.vercel.app/llms.txt for a plain summary.
+User-agent: GPTBot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Claude-User
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Perplexity-User
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: CCBot
+Allow: /
+
 Sitemap: https://clipjoin-video.vercel.app/sitemap.xml

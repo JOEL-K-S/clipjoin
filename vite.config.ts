@@ -30,9 +30,9 @@ export default defineConfig({
       injectRegister: false,
       includeAssets: ['icon.svg'],
       manifest: {
-        name: 'ClipJoin — Free Offline Video Merger & Lossless Intro/Outro Joiner',
+        name: 'ClipJoin — Merge Videos Online Free, No Watermark, No Upload',
         short_name: 'ClipJoin',
-        description: 'Free offline, preview-free video merger & lossless intro/outro joiner with direct-to-disk streaming.',
+        description: 'Merge and trim videos into one MP4 free — no watermark, no sign-up, no upload. Extract audio, add intro/outro, works offline after first load.',
         theme_color: '#f5f5f7',
         background_color: '#f5f5f7',
         display: 'standalone',
