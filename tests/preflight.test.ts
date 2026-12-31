@@ -42,8 +42,16 @@ describe('preflightMix', () => {
     expect(preflightMix(clips, 'auto', analyzeCompatibility(clips))).toBeNull();
   });
 
-  it('needs at least two clips', () => {
-    expect(preflightMix([makeClip()], 'auto', analyzeCompatibility([makeClip()]))).toMatch(/at least 2/);
+  it('allows a single video (trim-and-export) in every mode', () => {
+    const single = [makeClip({ name: 'only.mp4', trimStart: 5, trimEnd: 25 })];
+    for (const mode of ['auto', 'copy', 'reencode'] as const) {
+      expect(preflightMix(single, mode, analyzeCompatibility(single))).toBeNull();
+    }
+    expect(chooseMixPlan('auto', analyzeCompatibility(single))).toBe('copy');
+  });
+
+  it('still rejects an empty queue', () => {
+    expect(preflightMix([], 'auto', analyzeCompatibility([]))).toMatch(/add a video/i);
   });
 });
 
@@ -209,6 +217,28 @@ describe('exact-size (Easy Portrait/Landscape) plan logic', () => {
     const compat = analyzeCompatibility(landscape);
     expect(chooseMixPlan('copy', compat, { exactResolution: exactPortraitMiss })).toBe('copy');
     expect(chooseMixPlan('auto', compat)).toBe('copy');
+  });
+
+  it('single clip: lossless when it already matches the chosen format', () => {
+    const single = [makeClip({ name: 'reel.mp4', width: 1080, height: 1920 })];
+    const exact = { width: 1080, height: 1920, allClipsMatch: clipsMatchExactSize(single, 1080, 1920) };
+    expect(exact.allClipsMatch).toBe(true);
+    expect(chooseMixPlan('auto', analyzeCompatibility(single), { exactResolution: exact })).toBe('copy');
+    expect(preflightMix(single, 'auto', analyzeCompatibility(single), { exactResolution: exact })).toBeNull();
+    expect(describeExportPlan('auto', analyzeCompatibility(single), { exactResolution: exact }).detail).toMatch(
+      /copied as-is/,
+    );
+  });
+
+  it('single clip: re-encodes to the exact format when it does not match', () => {
+    const single = [makeClip({ name: 'wide.mp4' })]; // 1920x1080, Portrait chosen
+    const exact = { width: 1080, height: 1920, allClipsMatch: clipsMatchExactSize(single, 1080, 1920) };
+    expect(exact.allClipsMatch).toBe(false);
+    expect(chooseMixPlan('auto', analyzeCompatibility(single), { exactResolution: exact })).toBe('reencode');
+    expect(preflightMix(single, 'auto', analyzeCompatibility(single), { exactResolution: exact })).toBeNull();
+    const plan = describeExportPlan('auto', analyzeCompatibility(single), { exactResolution: exact });
+    expect(plan.kind).toBe('reencode');
+    expect(plan.detail).toMatch(/Your video will be fitted into exactly 1080×1920/);
   });
 
   it('preflight requires decodable clips when exact size forces re-encode', () => {
