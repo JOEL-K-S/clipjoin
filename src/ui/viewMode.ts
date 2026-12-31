@@ -202,6 +202,62 @@ export function shouldShowThumbnailEditHint(learned: boolean, clipCount: number)
   return !learned && clipCount > 0;
 }
 
+/** Parse the persisted "user has reordered clips once" flag. */
+export function resolveReorderLearned(stored: string | null | undefined): boolean {
+  return stored === '1';
+}
+
+/**
+ * First-time teaching for reordering: show the "Drag ⋮⋮ or use ↑ ↓ to
+ * reorder" hint on the Edit screen only until the user reorders once, and
+ * only when there is something to reorder (2+ clips). Sequenced after the
+ * thumbnail-edit hint so the two never stack: while that one is showing,
+ * this one waits its turn.
+ */
+export function shouldShowReorderHint(
+  reorderLearned: boolean,
+  clipCount: number,
+  thumbnailHintShowing: boolean,
+): boolean {
+  return !reorderLearned && clipCount >= 2 && !thumbnailHintShowing;
+}
+
+/**
+ * Visual order (original indices) while clip `from` is dragged to slot
+ * `to`: every other clip keeps its relative order and shifts by one slot.
+ */
+export function reorderVisualOrder(count: number, from: number, to: number): number[] {
+  const order = Array.from({ length: count }, (_, i) => i);
+  if (from < 0 || from >= count || to < 0 || to >= count || from === to) return order;
+  const [moved] = order.splice(from, 1);
+  order.splice(to, 0, moved);
+  return order;
+}
+
+/**
+ * Which slot a dragged clip belongs in: the slot whose centre is nearest
+ * the dragged clip's centre. Works for the Easy card grid and the Advanced
+ * list alike, since it only looks at slot centres.
+ */
+export function reorderTargetIndex(
+  slotCenters: ReadonlyArray<{ x: number; y: number }>,
+  draggedCenter: { x: number; y: number },
+  from: number,
+): number {
+  let best = from;
+  let bestDist = Infinity;
+  slotCenters.forEach((center, i) => {
+    const dx = center.x - draggedCenter.x;
+    const dy = center.y - draggedCenter.y;
+    const dist = dx * dx + dy * dy;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = i;
+    }
+  });
+  return best;
+}
+
 /** Parse persisted storage preference, falling back to viewport default when unset or invalid. */
 export function resolveInitialUiMode(stored: string | null, isMobileViewport: boolean): UiMode {
   if (stored === 'simple' || stored === 'advanced') return stored;

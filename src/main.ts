@@ -267,9 +267,13 @@ import {
   resolveEasyQualityChoice,
   resolveExportConfig,
   resolveInitialUiMode,
+  reorderTargetIndex,
+  reorderVisualOrder,
   resolveOutputKind,
+  resolveReorderLearned,
   resolveThumbnailEditLearned,
   shouldPromptAdvanced,
+  shouldShowReorderHint,
   shouldShowThumbnailEditHint,
   someClipsBelowTier,
   sourceExceeds4k,
@@ -377,6 +381,30 @@ function markThumbnailEditLearned(): void {
   thumbnailEditLearned = true;
   try {
     localStorage.setItem(THUMBNAIL_EDIT_LEARNED_KEY, '1');
+  } catch {
+    // Storage unavailable: teaching simply returns next visit.
+  }
+}
+
+/*
+ * Reorder teaching: until the user reorders once (drag, arrows, or grip
+ * arrow keys), the Edit screen shows a "Drag ⋮⋮ or use ↑ ↓ to reorder"
+ * hint — sequenced after the thumbnail-edit hint so they never stack.
+ */
+const REORDER_LEARNED_KEY = 'cj-learned-reorder';
+let reorderLearned = (() => {
+  try {
+    return resolveReorderLearned(localStorage.getItem(REORDER_LEARNED_KEY));
+  } catch {
+    return false;
+  }
+})();
+
+function markReorderLearned(): void {
+  if (reorderLearned) return;
+  reorderLearned = true;
+  try {
+    localStorage.setItem(REORDER_LEARNED_KEY, '1');
   } catch {
     // Storage unavailable: teaching simply returns next visit.
   }
@@ -1805,13 +1833,29 @@ function recomputeAndRender(): void {
   onQueueChanged();
 }
 
-function moveClip(index: number, delta: number): void {
+function moveClip(index: number, delta: number, refocusGrip = false): void {
   const target = index + delta;
   if (target < 0 || target >= clips.length || isBusy) return;
   const copy = [...clips];
   const [item] = copy.splice(index, 1);
   copy.splice(target, 0, item);
   clips = copy;
+  markReorderLearned();
+  recomputeAndRender();
+  if (refocusGrip) {
+    queueList
+      .querySelectorAll<HTMLElement>('.clip-row')
+      [target]?.querySelector<HTMLElement>('.row-leading')
+      ?.focus({ preventScroll: true });
+  }
+}
+
+/** Commit a drag reorder from slot `from` to slot `to` (same path as arrows). */
+function reorderClipTo(from: number, to: number): void {
+  if (from === to || isBusy) return;
+  const order = reorderVisualOrder(clips.length, from, to);
+  clips = order.map((i) => clips[i]);
+  markReorderLearned();
   recomputeAndRender();
 }
 
@@ -2620,6 +2664,53 @@ easyPreviewVideo.addEventListener('timeupdate', () => {
   if (finalPreview.playing && !finalPreview.loading) updateFinalPreviewProgress();
 });
 
+const hintCollapseTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+/**
+ * Show a teaching hint pill with `text`, or collapse it smoothly when text
+ * is null (height + opacity animate to zero, then it hides) so the content
+ * below glides up instead of jumping.
+ */
+function setTeachingHint(hint: HTMLElement, text: string | null): void {
+  const label = hint.querySelector('span');
+  const pending = hintCollapseTimers.get(hint);
+  if (text !== null) {
+    if (pending) clearTimeout(pending);
+    hintCollapseTimers.delete(hint);
+    hint.classList.remove('is-collapsing');
+    hint.style.height = '';
+    hint.style.opacity = '';
+    hint.style.marginBottom = '';
+    hint.hidden = false;
+    if (label && label.textContent !== text) label.textContent = text;
+    return;
+  }
+  if (hint.hidden || pending) return;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced || hint.offsetHeight === 0) {
+    hint.hidden = true;
+    return;
+  }
+  hint.style.height = `${hint.offsetHeight}px`;
+  hint.classList.add('is-collapsing');
+  requestAnimationFrame(() => {
+    hint.style.height = '0px';
+    hint.style.opacity = '0';
+    hint.style.marginBottom = '0px';
+  });
+  hintCollapseTimers.set(
+    hint,
+    setTimeout(() => {
+      hintCollapseTimers.delete(hint);
+      hint.hidden = true;
+      hint.classList.remove('is-collapsing');
+      hint.style.height = '';
+      hint.style.opacity = '';
+      hint.style.marginBottom = '';
+    }, 280),
+  );
+}
+
 /**
  * Keep every Easy screen in sync with the queue: format cards, Add-screen
  * thumbnails + Next, Edit Next, Merge summary + Back, all from renderQueue.
@@ -2648,14 +2739,22 @@ function updateEasyWizard(totalDur: number): void {
   }
   easyAddGrid.setAttribute('aria-label', audioOnlySelected() ? 'Added audio and videos' : 'Added videos');
 
-  // First-time teaching: hint on both screens whose thumbnails open the
-  // editor (Add + Edit), until the editor has been opened once.
+  // First-time teaching, one hint at a time: "Tap a video to trim it" on
+  // both screens whose thumbnails open the editor (Add + Edit) until the
+  // editor has been opened once; then, on Edit only, "Drag ⋮⋮ or use
+  // ↑ ↓ to reorder" until the first reorder. Hints collapse smoothly
+  // instead of vanishing, so the queue never jumps.
   const showEditHint = shouldShowThumbnailEditHint(thumbnailEditLearned, clips.length);
-  for (const hint of [easyAddEditHint, easyEditHint]) {
-    hint.hidden = !showEditHint;
-    const label = hint.querySelector('span');
-    if (label) label.textContent = audioOnlySelected() ? 'Tap to trim' : 'Tap a video to trim it';
-  }
+  const trimHintText = audioOnlySelected() ? 'Tap to trim' : 'Tap a video to trim it';
+  setTeachingHint(easyAddEditHint, showEditHint ? trimHintText : null);
+  setTeachingHint(
+    easyEditHint,
+    showEditHint
+      ? trimHintText
+      : shouldShowReorderHint(reorderLearned, clips.length, showEditHint)
+        ? 'Drag ⋮⋮ or use ↑ ↓ to reorder'
+        : null,
+  );
 
   // No sound anywhere: audio-only has nothing to export, so fall back to
   // Video (in place, no re-render) and say why under the switch.
@@ -2811,6 +2910,173 @@ function updateEasyWizard(totalDur: number): void {
   }
 }
 
+/**
+ * Pointer drag-to-reorder from the grip handle — one code path for touch,
+ * pen, and mouse (HTML5 drag never worked on touch). The grip is a
+ * dedicated handle, so dragging starts immediately past a small threshold;
+ * touch-action:none on the grip keeps the page from scrolling instead.
+ * The dragged card lifts and follows the pointer, other cards glide into
+ * the vacated slots, order badges update live, release commits through
+ * the same path as the ↑ ↓ arrows. Escape / pointercancel restores.
+ */
+function bindReorderDrag(row: HTMLElement, index: number, isFocused: boolean): void {
+  const grip = row.querySelector<HTMLElement>('.row-leading');
+  if (!grip || clips.length < 2 || isFocused) return;
+
+  grip.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    moveClip(index, e.key === 'ArrowUp' ? -1 : 1, true);
+  });
+  grip.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  grip.addEventListener('pointerdown', (down) => {
+    if (
+      !down.isPrimary ||
+      down.button > 0 ||
+      isBusy ||
+      focusedClipId ||
+      openTrimIds.size > 0 ||
+      dragStartIndex !== null
+    ) {
+      return;
+    }
+    down.preventDefault();
+    down.stopPropagation();
+
+    const rows = Array.from(queueList.querySelectorAll<HTMLElement>('.clip-row'));
+    if (rows.length !== clips.length || rows[index] !== row) return;
+    const slots = rows.map((r) => {
+      const rect = r.getBoundingClientRect();
+      return {
+        left: rect.left + window.scrollX,
+        top: rect.top + window.scrollY,
+        cx: rect.left + window.scrollX + rect.width / 2,
+        cy: rect.top + window.scrollY + rect.height / 2,
+      };
+    });
+    const badges = rows.map((r) => r.querySelector<HTMLElement>('.order-badge'));
+
+    let active = false;
+    let cancelled = false;
+    let target = index;
+    let lastClientX = down.clientX;
+    let lastClientY = down.clientY;
+    const startScrollX = window.scrollX;
+    const startScrollY = window.scrollY;
+    let rafId = 0;
+
+    const applyTransforms = () => {
+      const dx = lastClientX - down.clientX + (window.scrollX - startScrollX);
+      const dy = lastClientY - down.clientY + (window.scrollY - startScrollY);
+      row.style.transform = `translate(${dx}px, ${dy}px) scale(1.03)`;
+      const nextTarget = reorderTargetIndex(
+        slots.map((s) => ({ x: s.cx, y: s.cy })),
+        { x: slots[index].cx + dx, y: slots[index].cy + dy },
+        index,
+      );
+      if (nextTarget === target && active) return;
+      target = nextTarget;
+      const order = reorderVisualOrder(rows.length, index, target);
+      order.forEach((original, pos) => {
+        if (badges[original]) badges[original].textContent = String(pos + 1);
+        if (original === index) return;
+        const el = rows[original];
+        el.style.transform = `translate(${slots[pos].left - slots[original].left}px, ${slots[pos].top - slots[original].top}px)`;
+      });
+    };
+
+    const autoScroll = () => {
+      if (!active || cancelled) return;
+      const edge = 72;
+      let step = 0;
+      if (lastClientY < edge) step = -Math.ceil((edge - lastClientY) / 6);
+      else if (lastClientY > window.innerHeight - edge) {
+        step = Math.ceil((lastClientY - (window.innerHeight - edge)) / 6);
+      }
+      if (step !== 0) {
+        window.scrollBy(0, step);
+        // Force badge/slot recompute against the scrolled page.
+        const keep = target;
+        target = -1;
+        applyTransforms();
+        if (target === -1) target = keep;
+      }
+      rafId = requestAnimationFrame(autoScroll);
+    };
+
+    const cleanup = () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKey, true);
+      dragStartIndex = null;
+      document.body.classList.remove('is-reorder-dragging');
+      rows.forEach((r, j) => {
+        r.classList.remove('is-reorder-dragged', 'is-reorder-shifted');
+        r.style.transform = '';
+        r.style.zIndex = '';
+        if (badges[j]) badges[j].textContent = String(j + 1);
+      });
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !active) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelled = true;
+      cleanup();
+    };
+
+    const onMove = (move: PointerEvent) => {
+      if (move.pointerId !== down.pointerId || cancelled) return;
+      lastClientX = move.clientX;
+      lastClientY = move.clientY;
+      if (!active) {
+        if (Math.hypot(move.clientX - down.clientX, move.clientY - down.clientY) < 6) return;
+        active = true;
+        dragStartIndex = index;
+        document.body.classList.add('is-reorder-dragging');
+        row.classList.add('is-reorder-dragged');
+        row.style.zIndex = '30';
+        rows.forEach((r, j) => {
+          if (j !== index) r.classList.add('is-reorder-shifted');
+        });
+        window.addEventListener('keydown', onKey, true);
+        rafId = requestAnimationFrame(autoScroll);
+        target = -1; // force first slot assignment
+      }
+      applyTransforms();
+    };
+
+    const finish = (commit: boolean) => {
+      grip.removeEventListener('pointermove', onMove);
+      grip.removeEventListener('pointerup', onUp);
+      grip.removeEventListener('pointercancel', onCancel);
+      if (!active || cancelled) {
+        cleanup();
+        return;
+      }
+      const to = target;
+      cleanup();
+      if (commit) reorderClipTo(index, to);
+    };
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId === down.pointerId) finish(true);
+    };
+    const onCancel = (cancel: PointerEvent) => {
+      if (cancel.pointerId === down.pointerId) finish(false);
+    };
+
+    try {
+      grip.setPointerCapture(down.pointerId);
+    } catch {
+      // Capture is an enhancement; move/up still fire on the grip in most browsers.
+    }
+    grip.addEventListener('pointermove', onMove);
+    grip.addEventListener('pointerup', onUp);
+    grip.addEventListener('pointercancel', onCancel);
+  });
+}
+
 function renderQueue(): void {
   const wizardTotalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
   updateEasyWizard(wizardTotalDur);
@@ -2937,56 +3203,6 @@ function renderQueue(): void {
     const row = document.createElement('div');
     row.className = 'clip-row';
     clipRowEls.set(c.id, row);
-    row.draggable = !isBusy;
-
-    const interactiveSel = 'input, select, textarea, button, .clip-gain-row, .trim-drawer, .trim-timeline';
-    const restoreDraggable = () => {
-      row.draggable = !isBusy;
-    };
-    row.addEventListener(
-      'pointerdown',
-      (e) => {
-        if ((e.target as HTMLElement | null)?.closest(interactiveSel)) {
-          row.draggable = false;
-          window.addEventListener('pointerup', restoreDraggable, { once: true });
-          window.addEventListener('pointercancel', restoreDraggable, { once: true });
-        } else {
-          row.draggable = !isBusy;
-        }
-      },
-      true,
-    );
-
-    row.addEventListener('dragstart', (e) => {
-      if (!row.draggable || (e.target as HTMLElement | null)?.closest(interactiveSel)) {
-        e.preventDefault();
-        return;
-      }
-      dragStartIndex = i;
-      row.classList.add('dragging');
-    });
-    row.addEventListener('dragend', () => {
-      row.classList.remove('dragging');
-      dragStartIndex = null;
-    });
-    row.addEventListener('dragover', (e) => {
-      if (dragStartIndex !== null) {
-        e.preventDefault();
-        row.classList.add('drag-over');
-      }
-    });
-    row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
-    row.addEventListener('drop', (e) => {
-      if (dragStartIndex === null) return;
-      e.preventDefault();
-      row.classList.remove('drag-over');
-      if (dragStartIndex === i || isBusy) return;
-      const copy = [...clips];
-      const [moved] = copy.splice(dragStartIndex, 1);
-      copy.splice(i, 0, moved);
-      clips = copy;
-      recomputeAndRender();
-    });
 
     const trimmed = isClipTrimmed(c);
     const trimmedDur = clipTrimmedDuration(c);
@@ -3170,7 +3386,7 @@ function renderQueue(): void {
     const isFocused = currentUiMode === 'simple' && focusedClipId === c.id;
     row.classList.toggle('is-focused', isFocused);
     row.innerHTML = `
-      <div class="row-leading" title="Drag to reorder">
+      <div class="row-leading" ${clips.length > 1 && !isFocused ? `tabindex="0" role="button" aria-label="Reorder clip ${i + 1} of ${clips.length}. Drag, or press arrow keys." title="Drag to reorder"` : 'aria-hidden="true"'}>
         ${ICONS.grip}
         <span class="order-badge">${i + 1}</span>
       </div>
@@ -3200,8 +3416,10 @@ function renderQueue(): void {
         ${isFocused
           ? ''
           : `<button type="button" class="row-icon-btn trim-btn ${trimActive ? 'is-active' : ''}" ${isBusy ? 'disabled' : ''} title="Trim, audio &amp; captions" aria-label="Trim, audio and captions">${ICONS.scissors}</button>`}
-        <button type="button" class="row-icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move up" aria-label="Move up">${ICONS.up}</button>
-        <button type="button" class="row-icon-btn down-btn" ${i === clips.length - 1 || isBusy ? 'disabled' : ''} title="Move down" aria-label="Move down">${ICONS.down}</button>
+        <span class="reorder-pill" role="group" aria-label="Reorder">
+          <button type="button" class="row-icon-btn up-btn" ${i === 0 || isBusy ? 'disabled' : ''} title="Move up" aria-label="Move up">${ICONS.up}</button>
+          <button type="button" class="row-icon-btn down-btn" ${i === clips.length - 1 || isBusy ? 'disabled' : ''} title="Move down" aria-label="Move down">${ICONS.down}</button>
+        </span>
         <button type="button" class="row-icon-btn remove rm-btn" ${isBusy ? 'disabled' : ''} title="Remove" aria-label="Remove">${ICONS.close}</button>
       </div>
     `;
@@ -3256,6 +3474,7 @@ function renderQueue(): void {
     row.querySelector('.up-btn')?.addEventListener('click', () => moveClip(i, -1));
     row.querySelector('.down-btn')?.addEventListener('click', () => moveClip(i, 1));
     row.querySelector('.rm-btn')?.addEventListener('click', () => removeClip(i));
+    bindReorderDrag(row, i, isFocused);
 
     if (trimOpen) {
       /*
