@@ -25,6 +25,7 @@ import {
   throwIfAborted,
 } from './engine/common';
 import { gainToTarget, measureClipLoudness } from './engine/loudness';
+import { classifyExportError } from './engine/exportErrors';
 import { runPacketCopy, type AudioReencodePlan } from './engine/packetCopy';
 import {
   chooseMixPlan,
@@ -79,6 +80,12 @@ export interface MixOptions {
    */
   audioOnly?: boolean;
   writableStream?: FileSystemWritableFileStream | null;
+  /**
+   * Decoder acceleration for re-encode. 'prefer-software' is the retry path
+   * after a hardware decoder failure (issue #21, Safari); when output is
+   * buffered in memory the mixer retries with it automatically.
+   */
+  decoderAccel?: 'no-preference' | 'prefer-software';
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
   onTelemetry?: TelemetryCallback;
@@ -110,6 +117,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     exactResolution,
     audioOnly = false,
     writableStream,
+    decoderAccel = 'no-preference',
     signal,
     onProgress,
     onTelemetry,
@@ -221,164 +229,193 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     throw err;
   }
 
-  const target = writableStream
-    ? new StreamTarget(writableStream as unknown as WritableStream<StreamTargetChunk>, {
-        chunked: true,
-        chunkSize: 16 * 1024 * 1024,
-      })
-    : new BufferTarget();
+  // A hardware decoder can die mid-export (issue #21, Safari). When the
+  // output is buffered in memory we can simply start over with the software
+  // decoder; a streamed-to-disk file is already partially written, so that
+  // retry is offered to the user instead (fresh save place, same edits).
+  const maxAttempts =
+    !writableStream && useMode === 'reencode' && decoderAccel !== 'prefer-software' ? 2 : 1;
+  let attemptAccel = decoderAccel;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) {
+      bytesWritten = 0;
+      attemptAccel = 'prefer-software';
+      emitProgress('preparing', 0, 'Decoder stopped — retrying with the software decoder…', 0);
+    }
+    const target = writableStream
+      ? new StreamTarget(writableStream as unknown as WritableStream<StreamTargetChunk>, {
+          chunked: true,
+          chunkSize: 16 * 1024 * 1024,
+        })
+      : new BufferTarget();
 
-  target.on('write', ({ end }) => {
-    if (end > bytesWritten) bytesWritten = end;
-  });
+    target.on('write', ({ end }) => {
+      if (end > bytesWritten) bytesWritten = end;
+    });
 
-  const format = audioSpec
-    ? audioSpec.codec === 'opus'
-      ? new OggOutputFormat()
-      : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' })
-    : container === 'mkv'
-      ? new MkvOutputFormat()
-      : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' });
-  // The suggested name may carry a video extension; the audio file gets its own.
-  const outputFileName = audioSpec
-    ? withAudioExtension(suggestedFileName, audioSpec.extension)
-    : suggestedFileName;
+    const format = audioSpec
+      ? audioSpec.codec === 'opus'
+        ? new OggOutputFormat()
+        : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' })
+      : container === 'mkv'
+        ? new MkvOutputFormat()
+        : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' });
+    // The suggested name may carry a video extension; the audio file gets its own.
+    const outputFileName = audioSpec
+      ? withAudioExtension(suggestedFileName, audioSpec.extension)
+      : suggestedFileName;
 
-  const output = new Output({ format, target });
-  let segments: MixSegment[] = [];
+    const output = new Output({ format, target });
+    let segments: MixSegment[] = [];
 
-  try {
-    if (useMode === 'audio-only' && audioSpec) {
-      segments = await runAudioOnlyExport(
-        clips,
-        output,
-        audioSpec,
-        totalDuration,
-        signal,
-        (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
-        gains,
-        mode === 'copy' ? 0 : fadeSec,
-        onTelemetry,
-      );
-    } else if (useMode === 'copy' || useMode === 'audio') {
-      onTelemetry?.({
-        event: 'packet_copy_start',
-        timings: { totalDurationSec: Number(totalDuration.toFixed(2)), clipCount: clips.length },
-        context: {
-          refClipName: refClip?.name ?? null,
-          videoCodec: refClip?.videoCodecString ?? refClip?.videoCodec ?? null,
-          audioCodec: refClip?.audioCodecString ?? refClip?.audioCodec ?? null,
+    try {
+      if (useMode === 'audio-only' && audioSpec) {
+        segments = await runAudioOnlyExport(
+          clips,
+          output,
+          audioSpec,
+          totalDuration,
+          signal,
+          (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
+          gains,
+          mode === 'copy' ? 0 : fadeSec,
+          onTelemetry,
+        );
+      } else if (useMode === 'copy' || useMode === 'audio') {
+        onTelemetry?.({
+          event: 'packet_copy_start',
+          timings: { totalDurationSec: Number(totalDuration.toFixed(2)), clipCount: clips.length },
+          context: {
+            refClipName: refClip?.name ?? null,
+            videoCodec: refClip?.videoCodecString ?? refClip?.videoCodec ?? null,
+            audioCodec: refClip?.audioCodecString ?? refClip?.audioCodec ?? null,
+            container,
+            audioReencode: audioPlan ? audioPlan.codec : null,
+            inbandHeaders: inband,
+          },
+        });
+        segments = await runPacketCopy(
+          clips,
+          compat.referenceIndex,
+          output,
+          totalDuration,
+          signal,
+          (pct, stage, processedSec) => emitProgress('copying', pct, stage, processedSec),
+          audioPlan,
+          inband ? { container } : undefined,
+          onTelemetry,
+          embedCaptions,
+        );
+      } else {
+        segments = await runWebCodecsReencode(
+          clips,
+          clips[compat.referenceIndex] ?? clips[0],
+          targetResolution,
+          targetFps,
+          quality,
           container,
-          audioReencode: audioPlan ? audioPlan.codec : null,
+          output,
+          totalDuration,
+          signal,
+          (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
+          attemptAccel,
+          onTelemetry,
+          gains,
+          mode === 'copy' ? 0 : fadeSec,
+          embedCaptions,
+        );
+      }
+
+      throwIfAborted(signal);
+      emitProgress('finalizing', 99, 'Writing final index & closing file…', totalDuration);
+      const finalizeStartMs = performance.now();
+      await output.finalize();
+      const finalizeMs = Math.round(performance.now() - finalizeStartMs);
+
+      // StreamTarget closes writableStream's writer internally during output.finalize().
+      // Only close manually if the stream was never locked by StreamTarget.
+      if (writableStream && !writableStream.locked) {
+        await writableStream.close();
+      }
+
+      const elapsedSec = (performance.now() - startMs) / 1000;
+      onTelemetry?.({
+        event: 'export_finalize_done',
+        timings: {
+          finalizeMs,
+          elapsedSec: Number(elapsedSec.toFixed(2)),
+          bytesWritten,
+        },
+        context: {
+          usedMode: useMode,
+          container,
           inbandHeaders: inband,
+          streamedToDisk: Boolean(writableStream),
+          segmentCount: segments.length,
         },
       });
-      segments = await runPacketCopy(
-        clips,
-        compat.referenceIndex,
-        output,
-        totalDuration,
-        signal,
-        (pct, stage, processedSec) => emitProgress('copying', pct, stage, processedSec),
-        audioPlan,
-        inband ? { container } : undefined,
-        onTelemetry,
-        embedCaptions,
-      );
-    } else {
-      segments = await runWebCodecsReencode(
-        clips,
-        clips[compat.referenceIndex] ?? clips[0],
-        targetResolution,
-        targetFps,
-        quality,
-        container,
-        output,
-        totalDuration,
-        signal,
-        (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
-        'no-preference',
-        onTelemetry,
-        gains,
-        mode === 'copy' ? 0 : fadeSec,
-        embedCaptions,
-      );
-    }
+      emitProgress('done', 100, `Done in ${elapsedSec.toFixed(1)}s`, totalDuration);
 
-    throwIfAborted(signal);
-    emitProgress('finalizing', 99, 'Writing final index & closing file…', totalDuration);
-    const finalizeStartMs = performance.now();
-    await output.finalize();
-    const finalizeMs = Math.round(performance.now() - finalizeStartMs);
+      if (target instanceof BufferTarget) {
+        const mimeType =
+          audioSpec?.mimeType ?? (container === 'mkv' ? 'video/x-matroska' : 'video/mp4');
+        const blob = new Blob([target.buffer!], { type: mimeType });
+        return {
+          usedMode: useMode,
+          fileName: outputFileName,
+          bytesWritten: blob.size,
+          elapsedSec,
+          blob,
+          streamedToDisk: false,
+          segments,
+          inbandHeaders: inband,
+          hasEmbeddedCaptions,
+        };
+      }
 
-    // StreamTarget closes writableStream's writer internally during output.finalize().
-    // Only close manually if the stream was never locked by StreamTarget.
-    if (writableStream && !writableStream.locked) {
-      await writableStream.close();
-    }
-
-    const elapsedSec = (performance.now() - startMs) / 1000;
-    onTelemetry?.({
-      event: 'export_finalize_done',
-      timings: {
-        finalizeMs,
-        elapsedSec: Number(elapsedSec.toFixed(2)),
-        bytesWritten,
-      },
-      context: {
-        usedMode: useMode,
-        container,
-        inbandHeaders: inband,
-        streamedToDisk: Boolean(writableStream),
-        segmentCount: segments.length,
-      },
-    });
-    emitProgress('done', 100, `Done in ${elapsedSec.toFixed(1)}s`, totalDuration);
-
-    if (target instanceof BufferTarget) {
-      const mimeType =
-        audioSpec?.mimeType ?? (container === 'mkv' ? 'video/x-matroska' : 'video/mp4');
-      const blob = new Blob([target.buffer!], { type: mimeType });
       return {
         usedMode: useMode,
         fileName: outputFileName,
-        bytesWritten: blob.size,
+        bytesWritten,
         elapsedSec,
-        blob,
-        streamedToDisk: false,
+        streamedToDisk: true,
         segments,
         inbandHeaders: inband,
         hasEmbeddedCaptions,
       };
-    }
-
-    return {
-      usedMode: useMode,
-      fileName: outputFileName,
-      bytesWritten,
-      elapsedSec,
-      streamedToDisk: true,
-      segments,
-      inbandHeaders: inband,
-      hasEmbeddedCaptions,
-    };
-  } catch (err) {
-    try {
-      if (output.state === 'started' || output.state === 'pending') {
-        await output.cancel();
-      }
-    } catch {
-      // Ignore cleanup errors during cancel
-    }
-    if (writableStream && !writableStream.locked) {
+    } catch (err) {
       try {
-        await writableStream.abort();
+        if (output.state === 'started' || output.state === 'pending') {
+          await output.cancel();
+        }
       } catch {
-        // Ignore stream abort errors
+        // Ignore cleanup errors during cancel
       }
+      if (writableStream && !writableStream.locked) {
+        try {
+          await writableStream.abort();
+        } catch {
+          // Ignore stream abort errors
+        }
+      }
+      if (attempt + 1 < maxAttempts && classifyExportError(err).kind === 'decoder') {
+        onTelemetry?.({
+          event: 'decoder_sw_fallback',
+          level: 'warn',
+          error: err,
+          context: {
+            scope: 'mixVideos',
+            videoCodec: refClip?.videoCodecString ?? refClip?.videoCodec ?? null,
+            audioCodec: refClip?.audioCodecString ?? refClip?.audioCodec ?? null,
+          },
+        });
+        continue;
+      }
+      throw err;
     }
-    throw err;
   }
+  // Unreachable: the loop either returns a result or throws.
+  throw new Error('Export failed.');
 }
 
 /** Gain per clip that brings each one to the reference clip's loudness (or the median). */
