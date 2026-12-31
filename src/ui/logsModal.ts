@@ -3,8 +3,7 @@ import {
   exportLogsJson,
   getErrorCount,
   getLogs,
-  getNetworkInfo,
-  getSessionId,
+  getQueuedErrorCount,
   isServerDiagnosticsEnabled,
   setServerDiagnosticsEnabled,
   subscribeLogs,
@@ -29,15 +28,15 @@ function renderLogsUI(): void {
 
   if (logsModal.style.display === 'none') return;
 
-  const net = getNetworkInfo();
+  const queued = getQueuedErrorCount();
   const netLabel = !isServerDiagnosticsEnabled()
     ? 'Sending off (kept on this device only)'
-    : net
-      ? `IP: ${net.ip}${net.city || net.country ? ` (${[net.city, net.country].filter(Boolean).join(', ')})` : ''}`
+    : queued > 0
+      ? `${queued} error report${queued === 1 ? '' : 's'} queued (sent when online)`
       : navigator.onLine
-        ? 'Error reporting on (non-error logs stay local)'
-        : 'Offline (local logs only)';
-  logsMetaLine.textContent = `Session ${getSessionId()} · ${netLabel} · ${getLogs().length} events`;
+        ? 'Error reporting on (only errors are sent)'
+        : 'Offline (errors queue on this device)';
+  logsMetaLine.textContent = `${netLabel} · ${getLogs().length} local events`;
 
   const entries = getLogs();
   logsList.innerHTML = '';

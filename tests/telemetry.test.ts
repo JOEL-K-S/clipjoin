@@ -68,3 +68,38 @@ describe('diagnostics switch', () => {
     }
   });
 });
+
+describe('offline error queue', () => {
+  it('queues errors while offline and flushes when back online', async () => {
+    const { vi } = await import('vitest');
+    vi.resetModules();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    const nav = { onLine: false, webdriver: false, userAgent: 'Chrome Android' };
+    vi.stubGlobal('navigator', nav);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const t = await import('../src/telemetry');
+      await t.logError('mix_error', new Error('offline boom in My Trip.mp4'), 'mixVideos');
+      expect(fetchMock).toHaveBeenCalledTimes(0);
+      expect(t.getQueuedErrorCount()).toBe(1);
+
+      nav.onLine = true;
+      await t.flushErrorQueue();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(t.getQueuedErrorCount()).toBe(0);
+
+      const sentBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as Record<string, unknown>;
+      expect(sentBody).not.toHaveProperty('sessionId');
+      expect(JSON.stringify(sentBody)).not.toContain('My Trip');
+      expect(sentBody.browserClass).toBe('Unknown browser Android');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

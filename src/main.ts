@@ -86,6 +86,7 @@ import {
   logEvent,
   serializeError,
   registerSensitiveName,
+  setErrorReportContextProvider,
 } from './telemetry';
 import type {
   ClipMetadata,
@@ -5480,6 +5481,20 @@ easyQuality.addEventListener('click', (e) => {
   setEasyQuality(btn.dataset.easyQuality as EasyQualityChoice);
 });
 
+// Error reports carry only screen/mode context (never file names or
+// personal details — see src/errorReport.ts).
+setErrorReportContextProvider(() => ({
+  uiMode: currentUiMode === 'simple' ? 'easy' : 'advanced',
+  screen:
+    currentUiMode === 'advanced'
+      ? 'advanced'
+      : easyScreen === 'format'
+        ? 'start'
+        : easyScreen === 'merge'
+          ? 'preview'
+          : easyScreen,
+  outputKind: selectedOutputKind,
+}));
 initGlobalErrorHandlers();
 initTheme();
 initLogsModal();
