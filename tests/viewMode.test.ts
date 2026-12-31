@@ -5,6 +5,7 @@ import {
   resolveEasyFormat,
   resolveExportConfig,
   resolveInitialUiMode,
+  shouldPromptAdvanced,
   type AdvancedExportState,
 } from '../src/ui/viewMode';
 
@@ -32,6 +33,14 @@ describe('viewMode', () => {
     expect(resolveInitialUiMode('advanced', true)).toBe('advanced');
     expect(resolveInitialUiMode('simple', false)).toBe('simple');
     expect(resolveInitialUiMode('invalid', true)).toBe('simple');
+  });
+
+  it('prompts only when leaving Easy for Advanced, until "Don\'t ask again"', () => {
+    expect(shouldPromptAdvanced('simple', 'advanced', false)).toBe(true);
+    expect(shouldPromptAdvanced('simple', 'advanced', true)).toBe(false);
+    expect(shouldPromptAdvanced('advanced', 'simple', false)).toBe(false);
+    expect(shouldPromptAdvanced('simple', 'simple', false)).toBe(false);
+    expect(shouldPromptAdvanced('advanced', 'advanced', false)).toBe(false);
   });
 
   it('uses clean Full Auto defaults in Simple mode without altering Advanced state', () => {

@@ -145,6 +145,27 @@
     </div>
   </div>
 
+  <!-- Accidental-tap guard: confirm before leaving Easy for Advanced.
+       Esc / backdrop = Stay in Easy (the safe, default-focused choice). -->
+  <div id="advancedPrompt" class="advanced-prompt" hidden>
+    <div class="advanced-prompt-card" role="dialog" aria-modal="true"
+      aria-labelledby="advancedPromptTitle" aria-describedby="advancedPromptMessage">
+      <div class="advanced-prompt-symbol" aria-hidden="true">
+        <svg class="sf" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg>
+      </div>
+      <h2 class="advanced-prompt-title" id="advancedPromptTitle">Advanced mode</h2>
+      <p class="advanced-prompt-message" id="advancedPromptMessage">Pro controls: codecs, profiles, batch and exact settings. Your videos and edits stay as they are.</p>
+      <label class="advanced-prompt-dont-ask">
+        <input type="checkbox" id="advancedPromptDontAsk" />
+        <span>Don't ask again</span>
+      </label>
+      <div class="advanced-prompt-actions">
+        <button type="button" class="advanced-prompt-btn advanced-prompt-stay" id="advancedPromptStayBtn">Stay in Easy</button>
+        <button type="button" class="advanced-prompt-btn advanced-prompt-continue" id="advancedPromptContinueBtn">Continue</button>
+      </div>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
@@ -497,18 +518,20 @@
         <span class="estimate-val" id="estimateVal">--</span>
       </div>
 
-      <nav class="easy-nav easy-merge-nav easy-only" aria-label="Back">
-        <button type="button" class="easy-back-btn" id="mergeBackBtn" aria-label="Back to edit" title="Back">
+      <!-- Preview/Merge actions share one row: circular back + Merge.
+           No separate back bar above wasting a row on mobile. -->
+      <div class="easy-merge-actions">
+        <button type="button" class="easy-back-btn easy-merge-back easy-only" id="mergeBackBtn" aria-label="Back" title="Back">
           <svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10H5M9 5l-5 5 5 5"/></svg>
         </button>
-      </nav>
 
-      <button id="mixBtn" class="btn-primary btn-export" type="button" disabled>
-        <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
-          <path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5" />
-        </svg>
-        <span>Merge</span>
-      </button>
+        <button id="mixBtn" class="btn-primary btn-export" type="button" disabled>
+          <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5" />
+          </svg>
+          <span>Merge</span>
+        </button>
+      </div>
 
       <button id="batchBtn" class="btn-secondary btn-batch adv-only" type="button" title="Put the saved intro and outro around each video you pick, one file per video">
         <span>Batch: saved intro/outro on many videos…</span>

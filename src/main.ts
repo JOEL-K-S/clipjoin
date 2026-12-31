@@ -163,6 +163,10 @@ import {
   profileSelect,
   saveProfileBtn,
   uiModeSegmented,
+  advancedPrompt,
+  advancedPromptStayBtn,
+  advancedPromptContinueBtn,
+  advancedPromptDontAsk,
   easyAlertSlot,
   resumeGate,
   resumeKicker,
@@ -212,6 +216,7 @@ import {
   resolveEasyFormat,
   resolveExportConfig,
   resolveInitialUiMode,
+  shouldPromptAdvanced,
   type AdvancedExportState,
   type EasyFormat,
   type UiMode,
@@ -3950,11 +3955,13 @@ function markProjectCompleted(): void {
 
 /* ---- The focused Resume / New project surface ---- */
 
-function setBackgroundInert(inert: boolean): void {
-  document.querySelectorAll<HTMLElement>('body > *:not(#resumeGate):not(#bootLoader)').forEach((el) => {
-    if (inert) el.setAttribute('inert', '');
-    else el.removeAttribute('inert');
-  });
+function setBackgroundInert(inert: boolean, exceptId = 'resumeGate'): void {
+  document
+    .querySelectorAll<HTMLElement>(`body > *:not(#${exceptId}):not(#bootLoader)`)
+    .forEach((el) => {
+      if (inert) el.setAttribute('inert', '');
+      else el.removeAttribute('inert');
+    });
 }
 
 function showResumeGate(state: 'checking' | 'choice' | 'restoring' | 'locate'): void {
@@ -4644,7 +4651,100 @@ cancelBtn.addEventListener('click', () => {
   activeAbort?.abort();
 });
 
-setupSegmented<UiMode>(uiModeSegmented, (val) => {
+/*
+ * Accidental-tap guard: leaving Easy for Advanced asks first (unless the
+ * user ticked "Don't ask again"). Returning to Easy is always instant.
+ * The mode switch is hidden in the focused editor, so this never layers
+ * over the no-scroll editor. Cancel leaves queue/screen/switch untouched.
+ */
+const ADVANCED_PROMPT_SKIP_KEY = 'cj-advanced-prompt-skip';
+let advancedPromptOpen = false;
+
+function advancedPromptSkipped(): boolean {
+  try {
+    return localStorage.getItem(ADVANCED_PROMPT_SKIP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function closeAdvancedPrompt(confirmed: boolean): void {
+  if (!advancedPromptOpen) return;
+  advancedPromptOpen = false;
+  if (confirmed && advancedPromptDontAsk.checked) {
+    try {
+      localStorage.setItem(ADVANCED_PROMPT_SKIP_KEY, '1');
+    } catch {
+      // ignore storage errors; the prompt will simply show again next time
+    }
+  }
+  advancedPrompt.hidden = true;
+  document.body.dataset.advancedPrompt = '';
+  setBackgroundInert(false, 'advancedPrompt');
+  if (confirmed) {
+    applyUiMode('advanced', true);
+    uiModeSegmented
+      .querySelector<HTMLButtonElement>('.seg-btn[data-value="advanced"]')
+      ?.focus({ preventScroll: true });
+  } else {
+    // Back to the switch, on the still-active Easy side.
+    uiModeSegmented
+      .querySelector<HTMLButtonElement>('.seg-btn[data-value="simple"]')
+      ?.focus({ preventScroll: true });
+  }
+}
+
+function openAdvancedPrompt(): void {
+  advancedPromptOpen = true;
+  advancedPromptDontAsk.checked = false;
+  advancedPrompt.hidden = false;
+  document.body.dataset.advancedPrompt = '1';
+  setBackgroundInert(true, 'advancedPrompt');
+  // Safe choice gets focus: an accidental tap + Enter stays in Easy.
+  advancedPromptStayBtn.focus({ preventScroll: true });
+}
+
+advancedPromptStayBtn.addEventListener('click', () => closeAdvancedPrompt(false));
+advancedPromptContinueBtn.addEventListener('click', () => closeAdvancedPrompt(true));
+advancedPrompt.addEventListener('click', (ev) => {
+  if (ev.target === advancedPrompt) closeAdvancedPrompt(false);
+});
+advancedPrompt.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    closeAdvancedPrompt(false);
+    return;
+  }
+  if (ev.key !== 'Tab') return;
+  const focusables = Array.from(
+    advancedPrompt.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'),
+  ).filter((el) => el.getClientRects().length > 0);
+  if (focusables.length === 0) {
+    ev.preventDefault();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (ev.shiftKey && document.activeElement === first) {
+    ev.preventDefault();
+    last.focus();
+  } else if (!ev.shiftKey && document.activeElement === last) {
+    ev.preventDefault();
+    first.focus();
+  }
+});
+
+uiModeSegmented.addEventListener('click', (e) => {
+  if (isBusy || advancedPromptOpen) return;
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.seg-btn');
+  if (!btn?.dataset.value) return;
+  const val = btn.dataset.value as UiMode;
+  if (val === currentUiMode) return;
+  if (shouldPromptAdvanced(currentUiMode, val, advancedPromptSkipped())) {
+    // Don't toggle the switch yet: Easy stays active until Continue.
+    openAdvancedPrompt();
+    return;
+  }
   applyUiMode(val, true);
 });
 setupSegmented<MixMode>(modeSegmented, (val) => {
