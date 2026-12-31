@@ -20,9 +20,14 @@ export interface AdvancedExportState {
   embedCaptions: boolean;
 }
 
-/** First-time visitors default to Simple on mobile viewports and Advanced on desktop. */
-export function defaultUiMode(isMobileViewport: boolean): UiMode {
-  return isMobileViewport ? 'simple' : 'advanced';
+/**
+ * First-time visitors always start in Easy (simple) mode, on every viewport.
+ * Advanced is one tap away, and a stored preference always wins.
+ * The viewport argument is kept so callers/tests don't churn if this ever
+ * needs to become viewport-aware again.
+ */
+export function defaultUiMode(_isMobileViewport: boolean): UiMode {
+  return 'simple';
 }
 
 /** Parse persisted storage preference, falling back to viewport default when unset or invalid. */

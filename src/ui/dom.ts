@@ -57,6 +57,7 @@ export const closeLogsBtn = $<HTMLButtonElement>('closeLogsBtn');
 export const installAppBtn = $<HTMLButtonElement>('installAppBtn');
 export const themeToggleBtn = $<HTMLButtonElement>('themeToggleBtn');
 export const uiModeSegmented = $<HTMLDivElement>('uiModeSegmented');
+export const easySteps = $<HTMLOListElement>('easySteps');
 export const dropOverlay = $<HTMLDivElement>('dropOverlay');
 export const matchLoudnessInput = $<HTMLInputElement>('matchLoudnessInput');
 export const matchLoudnessHint = $<HTMLSpanElement>('matchLoudnessHint');

@@ -2363,3 +2363,283 @@ body[data-ui='simple'] .trim-drawer .clip-gain-row {
   gap: 0.25rem;
   flex-wrap: wrap;
 }
+
+/* ---------- Easy mode redesign (non-technical first) ---------- */
+/* Easy-only content never shows in Advanced, and vice versa (.adv-only above). */
+:root[data-ui='advanced'] .easy-only,
+body[data-ui='advanced'] .easy-only {
+  display: none !important;
+}
+
+/* Visible keyboard focus everywhere, both modes. */
+:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.easy-hero {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 2.4rem 1.5rem 0.4rem;
+  text-align: center;
+}
+
+.easy-hero-title {
+  font-size: clamp(1.9rem, 5vw, 2.7rem);
+  font-weight: 720;
+  letter-spacing: -0.03em;
+  line-height: 1.08;
+}
+
+.easy-hero-sub {
+  margin: 0.8rem auto 0;
+  max-width: 560px;
+  font-size: 1.02rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.easy-steps {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.8rem;
+  margin: 1.7rem 0 0;
+  text-align: left;
+}
+
+.easy-step {
+  display: flex;
+  gap: 0.7rem;
+  align-items: flex-start;
+  padding: 1rem;
+  border-radius: var(--radius-lg);
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+
+.easy-step-num {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9rem;
+  font-weight: 700;
+  background: var(--surface-grouped);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.easy-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  min-width: 0;
+}
+
+.easy-step-text strong {
+  font-size: 0.98rem;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.easy-step-text span {
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.easy-step.is-current {
+  border-color: var(--blue);
+  background: var(--blue-tint);
+  color: var(--text-primary);
+}
+
+.easy-step.is-current .easy-step-num {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #ffffff;
+}
+
+.easy-step.is-done {
+  border-color: transparent;
+  background: var(--green-tint);
+}
+
+.easy-step.is-done .easy-step-num {
+  background: var(--green);
+  border-color: var(--green);
+  color: #ffffff;
+}
+
+.easy-trust {
+  margin-top: 1.15rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* Single friendly column; the export panel becomes a finishing card. */
+:root[data-ui='simple'] .workspace,
+body[data-ui='simple'] .workspace {
+  max-width: 880px;
+  grid-template-columns: 1fr;
+  padding-top: 1.3rem;
+}
+
+:root[data-ui='simple'] .surface,
+body[data-ui='simple'] .surface {
+  border-radius: 22px;
+  padding: 1.6rem;
+}
+
+:root[data-ui='simple'] .panel-head h2,
+body[data-ui='simple'] .panel-head h2 {
+  font-size: 1.45rem;
+}
+
+:root[data-ui='simple'] .caption,
+body[data-ui='simple'] .caption {
+  font-size: 0.95rem;
+}
+
+/* Big, easy-to-tap actions (48px minimum). */
+:root[data-ui='simple'] .btn-primary,
+:root[data-ui='simple'] .btn-secondary,
+:root[data-ui='simple'] .btn-ghost,
+body[data-ui='simple'] .btn-primary,
+body[data-ui='simple'] .btn-secondary,
+body[data-ui='simple'] .btn-ghost {
+  min-height: 48px;
+  padding: 0.7rem 1.25rem;
+  font-size: 0.98rem;
+}
+
+:root[data-ui='simple'] .btn-export,
+body[data-ui='simple'] .btn-export {
+  min-height: 60px;
+  font-size: 1.12rem;
+  font-weight: 700;
+  border-radius: 16px;
+}
+
+:root[data-ui='simple'] .row-icon-btn,
+body[data-ui='simple'] .row-icon-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+}
+
+:root[data-ui='simple'] .clip-row,
+body[data-ui='simple'] .clip-row {
+  padding: 1.05rem 1.1rem;
+}
+
+:root[data-ui='simple'] .clip-name,
+body[data-ui='simple'] .clip-name {
+  font-size: 1.02rem;
+}
+
+:root[data-ui='simple'] .callout,
+body[data-ui='simple'] .callout {
+  font-size: 0.98rem;
+  padding: 1rem 1.1rem;
+  border-radius: 14px;
+}
+
+:root[data-ui='simple'] .metric-value,
+body[data-ui='simple'] .metric-value {
+  font-size: 1.2rem;
+}
+
+:root[data-ui='simple'] .estimate-row,
+body[data-ui='simple'] .estimate-row {
+  font-size: 0.95rem;
+  padding: 0.8rem 1rem;
+  border-radius: 12px;
+}
+
+/* Friendly drop zone. */
+:root[data-ui='simple'] .queue.is-empty,
+body[data-ui='simple'] .queue.is-empty {
+  border: 2px dashed var(--border-strong);
+  border-radius: 18px;
+  min-height: 300px;
+}
+
+:root[data-ui='simple'] .empty-state,
+body[data-ui='simple'] .empty-state {
+  padding: 3.2rem 1.5rem;
+  gap: 0.8rem;
+}
+
+:root[data-ui='simple'] .empty-icon,
+body[data-ui='simple'] .empty-icon {
+  width: 52px;
+  height: 52px;
+  color: var(--blue);
+}
+
+:root[data-ui='simple'] .empty-title,
+body[data-ui='simple'] .empty-title {
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+:root[data-ui='simple'] .empty-sub,
+body[data-ui='simple'] .empty-sub {
+  font-size: 0.98rem;
+  max-width: 440px;
+}
+
+.empty-choose-btn {
+  margin-top: 0.6rem;
+  min-height: 52px;
+  padding: 0.8rem 1.9rem;
+  font-size: 1.05rem;
+  border-radius: 999px;
+}
+
+.empty-hint {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 720px) {
+  .easy-hero {
+    padding: 1.6rem 1rem 0.2rem;
+  }
+  .easy-steps {
+    grid-template-columns: 1fr;
+    gap: 0.6rem;
+  }
+  .easy-step {
+    padding: 0.85rem 1rem;
+  }
+  :root[data-ui='simple'] .surface,
+  body[data-ui='simple'] .surface {
+    padding: 1.15rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .easy-step,
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost,
+  .progress-fill,
+  .boot-spinner {
+    transition: none !important;
+    animation: none !important;
+  }
+}
