@@ -218,6 +218,23 @@
       <h2 class="advanced-prompt-title" id="successTitle" tabindex="-1">Your video is ready</h2>
       <p class="success-file" id="successFile"></p>
       <p class="advanced-prompt-message" id="successMessage">Check your Downloads folder.</p>
+      <!-- Export extras live here in Easy (not in the progress overlay,
+           which trapped Android users with no way back to editing). -->
+      <div class="success-extras" id="successExtras" hidden>
+        <button type="button" class="success-extra-btn" id="successCopyChaptersBtn" hidden>Copy YouTube chapters</button>
+        <p class="success-extra-note" id="successChaptersWarn" hidden></p>
+        <details class="success-chapters-details" id="successChaptersDetails" hidden>
+          <summary>Preview chapters</summary>
+          <pre class="success-chapters-text" id="successChaptersText"></pre>
+        </details>
+        <textarea class="success-chapters-fallback" id="successChaptersFallback" readonly hidden
+          aria-label="YouTube chapters — copy manually"></textarea>
+        <p class="success-extra-note" id="successSubtitlesNote" hidden></p>
+        <div class="success-subtitle-actions" id="successSubtitleActions" hidden>
+          <button type="button" class="success-extra-btn" id="successDownloadSrtBtn">Download .srt</button>
+          <button type="button" class="success-extra-btn" id="successDownloadVttBtn">Download .vtt</button>
+        </div>
+      </div>
       <div class="advanced-prompt-actions success-actions">
         <button type="button" class="advanced-prompt-btn advanced-prompt-stay" id="successKeepBtn">Keep editing</button>
         <button type="button" class="advanced-prompt-btn advanced-prompt-continue" id="successNewBtn">Start new project</button>
@@ -655,6 +672,9 @@
             <span id="wakeBadge" class="wake-badge" style="display: none;" title="Screen Wake Lock active">Screen Awake</span>
           </div>
           <span id="jobPctLabel" class="progress-pct">0%</span>
+          <button id="progressCloseBtn" class="progress-close" type="button" aria-label="Close" hidden>
+            <span aria-hidden="true">✕</span>
+          </button>
         </div>
         <div class="progress-track">
           <div class="progress-fill" id="progressFill"></div>
