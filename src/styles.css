@@ -3862,7 +3862,22 @@ body[data-ui='simple'] .trim-reset-btn {
 .format-shape-mini { display: inline-block; border: 2.5px solid currentColor; border-radius: 4px; }
 .format-shape-mini-portrait { width: 13px; height: 22px; color: var(--purple); }
 .format-shape-mini-landscape { width: 24px; height: 14px; color: var(--cyan); }
-.easy-merge-nav { margin-top: 0.4rem; padding-top: 0; width: 100%; }
+/* Preview/Merge: one action row — circular back, Merge fills the rest. */
+.easy-merge-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  width: 100%;
+}
+.easy-merge-actions .btn-export {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.easy-merge-back {
+  width: 56px;
+  height: 56px;
+}
 :root[data-ui='simple'] .btn-export,
 body[data-ui='simple'] .btn-export {
   width: 100%;
@@ -4385,7 +4400,8 @@ body[data-ui='simple'] .easy-nav {
   border: 1px solid var(--glass-border);
   box-shadow: var(--glass-highlight), var(--glass-shadow);
 }
-body[data-ui='simple'][data-easy-screen='merge'] .btn-export {
+/* The whole back + Merge row sticks as one layer above the safe area. */
+body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-actions {
   position: sticky;
   bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   z-index: 20;
@@ -4421,10 +4437,7 @@ body[data-ui='simple'] .clip-row.is-focused .clip-gain-row.is-rail .clip-preview
     padding: 0 0.75rem;
   }
 }
-/* Merge: back bar sticks above the sticky Merge button, never under it. */
-body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-nav {
-  bottom: calc(88px + env(safe-area-inset-bottom, 0px));
-}
+/* (Merge back is a circle in the Merge row itself — no bar above it.) */
 
 /* ==========================================================================
    Top format switcher + final preview.
@@ -4948,4 +4961,174 @@ body[data-ui='simple'][data-easy-focus='1'] .easy-alert-slot { display: none !im
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+}
+
+/* ==========================================================================
+   Advanced-mode confirmation: accidental-tap guard when leaving Easy.
+   Apple-glass card (bottom sheet on mobile), safe choice default-focused.
+   ========================================================================== */
+.advanced-prompt {
+  --ap-label: #000000;
+  --ap-label-2: rgba(60, 60, 67, 0.78);
+  --ap-glass: rgba(255, 255, 255, 0.62);
+  --ap-glass-strong: rgba(255, 255, 255, 0.82);
+  --ap-border: rgba(0, 0, 0, 0.07);
+  --ap-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8), inset 0 -1px 0 rgba(255, 255, 255, 0.3);
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: grid;
+  place-items: center;
+  padding:
+    max(1rem, env(safe-area-inset-top, 0px))
+    max(1rem, env(safe-area-inset-right, 0px))
+    max(1rem, env(safe-area-inset-bottom, 0px))
+    max(1rem, env(safe-area-inset-left, 0px));
+  background: rgba(20, 20, 40, 0.32);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', system-ui, sans-serif;
+  color: var(--ap-label);
+  animation: advanced-prompt-fade 0.22s ease both;
+}
+html[data-theme='dark'] .advanced-prompt {
+  --ap-label: #ffffff;
+  --ap-label-2: rgba(235, 235, 245, 0.74);
+  --ap-glass: rgba(44, 44, 46, 0.58);
+  --ap-glass-strong: rgba(58, 58, 60, 0.72);
+  --ap-border: rgba(255, 255, 255, 0.18);
+  --ap-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  background: rgba(0, 0, 0, 0.45);
+}
+.advanced-prompt[hidden] { display: none !important; }
+body[data-advanced-prompt='1'] { overflow: hidden; }
+@keyframes advanced-prompt-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes advanced-prompt-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.advanced-prompt-card {
+  width: min(440px, 100%);
+  padding: clamp(1.4rem, 4.5vw, 2rem);
+  border-radius: 28px;
+  background: var(--ap-glass);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--ap-border);
+  box-shadow: var(--ap-highlight), 0 24px 64px rgba(31, 38, 90, 0.24), 0 4px 16px rgba(31, 38, 90, 0.12);
+  text-align: center;
+  animation: advanced-prompt-in 0.28s cubic-bezier(0.22, 1.15, 0.36, 1) both;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .advanced-prompt-card { background: #ffffff; }
+  html[data-theme='dark'] .advanced-prompt-card { background: #1c1c1e; }
+}
+.advanced-prompt-symbol {
+  width: 68px;
+  height: 68px;
+  margin: 0 auto 1rem;
+  border-radius: 22px;
+  display: grid;
+  place-items: center;
+  background: var(--ap-glass-strong);
+  border: 1px solid var(--ap-border);
+  box-shadow: var(--ap-highlight);
+  color: #007aff;
+}
+html[data-theme='dark'] .advanced-prompt-symbol { color: #0a84ff; }
+.advanced-prompt-symbol .sf { width: 36px; height: 36px; }
+.advanced-prompt-title {
+  margin: 0;
+  font-size: clamp(1.7rem, 5vw, 2.1rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+}
+.advanced-prompt-message {
+  margin: 0.65rem auto 0;
+  max-width: 38ch;
+  font-size: 17px;
+  line-height: 1.45;
+  color: var(--ap-label-2);
+}
+.advanced-prompt-dont-ask {
+  margin-top: 1.15rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 44px;
+  padding: 0.4rem 0.8rem;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ap-label-2);
+}
+.advanced-prompt-dont-ask input {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: #007aff;
+  cursor: pointer;
+}
+.advanced-prompt-actions {
+  margin-top: 1rem;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.8rem;
+}
+.advanced-prompt-btn {
+  appearance: none;
+  cursor: pointer;
+  min-height: 58px;
+  padding: 0.8rem 1rem;
+  border-radius: 20px;
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ap-label);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+.advanced-prompt-btn:hover { transform: translateY(-1px) scale(1.01); }
+.advanced-prompt-btn:active { transform: scale(0.98); }
+.advanced-prompt-btn:focus-visible,
+.advanced-prompt-dont-ask input:focus-visible {
+  outline: 3px solid #007aff;
+  outline-offset: 2px;
+}
+html[data-theme='dark'] .advanced-prompt-btn:focus-visible,
+html[data-theme='dark'] .advanced-prompt-dont-ask input:focus-visible { outline-color: #0a84ff; }
+.advanced-prompt-stay {
+  background: var(--ap-glass-strong);
+  border: 1px solid var(--ap-border);
+  box-shadow: var(--ap-highlight);
+}
+.advanced-prompt-continue {
+  border: none;
+  color: #ffffff;
+  background: linear-gradient(180deg, #0a84ff 0%, #007aff 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 12px 30px rgba(0, 122, 255, 0.4);
+}
+@media (max-width: 560px) {
+  .advanced-prompt {
+    place-items: end center;
+    padding: 0;
+  }
+  .advanced-prompt-card {
+    width: 100%;
+    border-radius: 28px 28px 0 0;
+    padding-bottom: max(1.4rem, env(safe-area-inset-bottom, 0px));
+  }
+  .advanced-prompt-actions { grid-template-columns: 1fr; }
+  .advanced-prompt-btn { min-height: 60px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .advanced-prompt, .advanced-prompt-card, .advanced-prompt-btn {
+    transition: none !important;
+    animation: none !important;
+  }
 }

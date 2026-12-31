@@ -48,6 +48,15 @@ export function defaultUiMode(_isMobileViewport: boolean): UiMode {
   return 'simple';
 }
 
+/**
+ * Accidental-tap guard: only leaving Easy for Advanced asks first, and only
+ * until the user ticks "Don't ask again". Returning to Easy, re-tapping the
+ * current mode, and loading with a stored Advanced preference never prompt.
+ */
+export function shouldPromptAdvanced(current: UiMode, target: UiMode, dontAskAgain: boolean): boolean {
+  return current === 'simple' && target === 'advanced' && !dontAskAgain;
+}
+
 /** Parse persisted storage preference, falling back to viewport default when unset or invalid. */
 export function resolveInitialUiMode(stored: string | null, isMobileViewport: boolean): UiMode {
   if (stored === 'simple' || stored === 'advanced') return stored;
