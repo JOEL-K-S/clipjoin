@@ -27,6 +27,7 @@ export interface WorkerStartMessage {
   exactResolution?: { width: number; height: number };
   audioOnly?: boolean;
   saveHandle?: FileSystemFileHandle | null;
+  decoderAccel?: 'no-preference' | 'prefer-software';
 }
 
 export interface WorkerNormalizeMessage {
@@ -194,6 +195,7 @@ self.addEventListener(
         exactResolution: msg.exactResolution,
         audioOnly: msg.audioOnly,
         writableStream,
+        decoderAccel: msg.decoderAccel,
         signal: activeController.signal,
         onTelemetry: forwardTelemetry,
         onProgress: (progress) => {

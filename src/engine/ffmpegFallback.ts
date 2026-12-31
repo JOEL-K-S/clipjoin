@@ -1,6 +1,7 @@
 import { UNSUPPORTED_FORMAT_PREFIX } from '../probe';
 import { canCopyVideoIntoMp4 } from './codecHelp';
 import { isAbortError } from './common';
+import { GopTimestampGuard, storageQuotaDecision } from './exportErrors';
 
 export {
   audioFixBadgeLabel,
@@ -535,7 +536,13 @@ async function convertLargeAudioFix(file: File, opts: FallbackOptions): Promise<
   // Fail before the long extraction if the rebuilt file cannot fit on disk.
   try {
     const { quota, usage } = await navigator.storage.estimate();
-    if (quota !== undefined && usage !== undefined && quota - usage < file.size) {
+    const decision = storageQuotaDecision({
+      estimatedBytes: file.size,
+      quota,
+      usage,
+      target: 'browser-storage',
+    });
+    if (!decision.ok) {
       throw new Error(
         `Not enough free browser storage to rebuild ${file.name} on this device. ` +
           `Free up space, or convert its audio to AAC with a desktop tool first: ` +
@@ -623,11 +630,15 @@ async function convertLargeAudioFix(file: File, opts: FallbackOptions): Promise<
 
     const pumpVideo = async () => {
       const sink = new EncodedPacketSink(vTrack);
+      const timestampGuard = new GopTimestampGuard();
       let seq = 0;
       let sentMeta = false;
       for await (const pkt of sink.packets()) {
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        const shiftedTs = Math.max(0, pkt.timestamp - videoFirstTs + videoShift);
+        const shiftedTs = timestampGuard.next(
+          Math.max(0, pkt.timestamp - videoFirstTs + videoShift),
+          pkt.type === 'key',
+        );
         const meta =
           !sentMeta && outVideoConfig ? { decoderConfig: outVideoConfig } : undefined;
         sentMeta = true;

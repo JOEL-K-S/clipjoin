@@ -27,6 +27,7 @@ import { createTrimTimeline, type TrimTimelineHandle } from './ui/trimTimeline';
 import { buildBatchJobs, summarizeBatch, uniqueFileName, type BatchOutcome } from './batch';
 import { inbandMismatch } from './engine/inband';
 import { exactResolutionForTarget } from './engine/common';
+import { classifyExportError, storageQuotaDecision } from './engine/exportErrors';
 import {
   chooseMixPlan,
   clipsMatchExactSize,
@@ -76,6 +77,7 @@ import {
   getPinnedSummary,
   loadPinnedSlot,
   loadQueueSession,
+  PinSaveError,
   saveQueueSession,
   savePinnedSlot,
   type PinnedSlot,
@@ -337,6 +339,12 @@ let activeAbort: AbortController | null = null;
 let activeWorker: Worker | null = null;
 let isBusy = false;
 let fallbackDownloadUrl: string | null = null;
+/** One-tap recovery offered in the progress sheet after a failed export. */
+let exportRetryAction: (() => void) | null = null;
+/** Set by the decoder-failure retry; consumed by the next export. */
+let nextExportDecoderAccel: 'no-preference' | 'prefer-software' = 'no-preference';
+/** Set by the write-failure retry; next export downloads instead of picking a file. */
+let forceBlobNextExport = false;
 
 let selectedMode: MixMode = 'auto';
 let selectedContainer: OutputContainer = 'mp4';
@@ -1060,8 +1068,17 @@ async function pinClip(slot: PinnedSlot, clip: ClipMetadata): Promise<void> {
     await refreshPinnedBar();
     renderQueue();
   } catch (err) {
-    void logError('pin_save_error', err, 'storage', { slot, fileName: clip.name });
-    alert(err instanceof Error ? err.message : String(err));
+    void logError('pin_save_error', err, 'storage', {
+      slot,
+      reason: err instanceof PinSaveError ? err.reason : 'unknown',
+      hasHandle: Boolean(clip.fileHandle),
+      sizeBytes: clip.sizeBytes,
+    });
+    alert(
+      err instanceof PinSaveError
+        ? err.message
+        : `Couldn't save this ${slot} for next time. Your clip is still in the queue — please try pinning it again.`,
+    );
   }
 }
 
@@ -1290,10 +1307,18 @@ async function offerDecodeFix(
   opts: {
     context: DecodeFixContext;
     apply: (oldClip: ClipMetadata, fresh: ClipMetadata) => void;
+    /**
+     * Convert even though probing said the clips decode — the runtime
+     * decoder-failure retry (issue #21), where hardware decoding died
+     * mid-export despite a clean probe.
+     */
+    force?: boolean;
   },
 ): Promise<DecodeFixOutcome> {
   const outcome: DecodeFixOutcome = { converted: 0, declined: false, cancelled: false, failed: [] };
-  const unique = [...new Map(targets.filter(needsDecodeFix).map((c) => [c.id, c])).values()];
+  const unique = [
+    ...new Map(targets.filter((c) => opts.force || needsDecodeFix(c)).map((c) => [c.id, c])).values(),
+  ];
   if (unique.length === 0 || decodeFixRunning || isBusy) return outcome;
 
   // Large files are welcome when only the audio needs fixing: the AAC track
@@ -1319,8 +1344,9 @@ async function offerDecodeFix(
 
   const audioOnly = convertible.every((c) => needsAudioFix(c) && c.canDecodeVideo);
   const issues = convertible.map(decodeFixIssue).join('\n');
-  const lead =
-    opts.context === 'export'
+  const lead = opts.force
+    ? `This browser's decoder stopped while reading:\n${issues}`
+    : opts.context === 'export'
       ? `To make this video, ClipJoin needs to decode:\n${issues}`
       : opts.context === 'captions'
         ? `Captions need to listen to audio this browser can't decode:\n${issues}`
@@ -2131,7 +2157,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
     } else {
       jobStatusLabel.textContent = 'Normalization Failed';
       jobError.style.display = 'block';
-      jobError.textContent = err instanceof Error ? err.message : String(err);
+      jobError.textContent = classifyExportError(err).friendlyMessage;
       void logError(
         'normalize_error',
         err,
@@ -4281,6 +4307,23 @@ function closeSuccessSheet(startNew: boolean): void {
 successKeepBtn.addEventListener('click', () => closeSuccessSheet(false));
 successNewBtn.addEventListener('click', () => closeSuccessSheet(true));
 successSaveAgainBtn.addEventListener('click', () => downloadFallbackBtn.click());
+downloadFallbackBtn.addEventListener('click', (ev) => {
+  if (!exportRetryAction) return; // normal Save File download
+  ev.preventDefault();
+  const action = exportRetryAction;
+  exportRetryAction = null;
+  downloadFallbackBtn.style.display = 'none';
+  action();
+});
+
+/** Show a one-tap recovery action in the progress sheet after a failure. */
+function showExportRetry(label: string, action: () => void): void {
+  exportRetryAction = action;
+  downloadFallbackBtn.removeAttribute('download');
+  downloadFallbackBtn.href = '#';
+  downloadFallbackBtn.textContent = label;
+  downloadFallbackBtn.style.display = 'inline-flex';
+}
 let successCopyResetTimer: ReturnType<typeof setTimeout> | null = null;
 successCopyChaptersBtn.addEventListener('click', async () => {
   if (!lastExportChapters) return;
@@ -4378,6 +4421,7 @@ function updateProgressUI(p: MixProgress): void {
 }
 
 function finishSuccessUI(usedMode: UsedMode, fileName: string, blob?: Blob, inband = false): void {
+  exportRetryAction = null;
   cancelBtn.style.display = 'none';
   progressCloseBtn.hidden = false;
   const via = inband ? (activeExportConfig().container === 'mkv' ? ' (in-band headers)' : ' (avc3)') : '';
@@ -4407,6 +4451,7 @@ function runMixInWorker(
   suggestedFileName: string,
   onWorkerActive: () => void,
   jobClips: ClipMetadata[] = expandClipRanges(clips),
+  decoderAccel: 'no-preference' | 'prefer-software' = 'no-preference',
 ): Promise<{
   usedMode: UsedMode;
   fileName: string;
@@ -4473,6 +4518,7 @@ function runMixInWorker(
       exactResolution: activeExactResolution(),
       audioOnly: cfg.audioOnly,
       saveHandle,
+      decoderAccel,
     };
 
     try {
@@ -4562,8 +4608,47 @@ mixBtn.addEventListener('click', async () => {
     ? withAudioExtension(outputFileName(), audioSpec.extension)
     : outputFileName();
 
+  // Storage preflight (issue #22): when the output cannot stream straight
+  // to a user-chosen file, it lives in browser storage / memory first, so
+  // fail plainly *before* encoding if it clearly cannot fit. A picker file
+  // is on the user's disk — browser quota never blocks that path.
+  const estimatedBytes = estimateOutputBytes().bytes;
+  if (forceBlobNextExport || typeof window.showSaveFilePicker !== 'function') {
+    let decision: ReturnType<typeof storageQuotaDecision> = { ok: true, freeBytes: null };
+    try {
+      const { quota, usage } = (await navigator.storage?.estimate?.()) ?? {};
+      decision = storageQuotaDecision({
+        estimatedBytes,
+        quota,
+        usage,
+        target: 'memory-download',
+      });
+    } catch {
+      // estimate() unsupported — proceed; write errors are friendly now.
+    }
+    if (!decision.ok) {
+      // Don't trap the next attempt in download mode: a picker file on disk
+      // is exactly the way out of a browser-storage quota block.
+      forceBlobNextExport = false;
+      progressBox.classList.add('active');
+      jobStatusLabel.textContent = 'Cannot Export';
+      jobStageLabel.textContent = '';
+      jobError.style.display = 'block';
+      jobError.textContent = decision.message ?? 'Not enough free browser storage for this export.';
+      cancelBtn.style.display = 'none';
+      progressCloseBtn.hidden = false;
+      downloadFallbackBtn.style.display = 'none';
+      void logEvent({
+        event: 'export_storage_preflight_blocked',
+        level: 'warn',
+        context: { clipCount: clips.length, estimatedBytes: Math.round(estimatedBytes) },
+      });
+      return;
+    }
+  }
+
   let saveHandle: FileSystemFileHandle | null = null;
-  if (typeof window.showSaveFilePicker === 'function') {
+  if (!forceBlobNextExport && typeof window.showSaveFilePicker === 'function') {
     try {
       saveHandle = await window.showSaveFilePicker({
         suggestedName: suggestedFileName,
@@ -4599,6 +4684,10 @@ mixBtn.addEventListener('click', async () => {
   }
 
   const jobStart = performance.now();
+  const exportDecoderAccel = nextExportDecoderAccel;
+  nextExportDecoderAccel = 'no-preference';
+  forceBlobNextExport = false;
+  exportRetryAction = null;
   // Easy success sheet, shown in finally once busy state settles. Set only
   // after the file is saved (picker stream) or downloaded (blob), below.
   let pendingSuccess: Parameters<typeof showSuccessSheet>[0] | null = null;
@@ -4667,9 +4756,15 @@ mixBtn.addEventListener('click', async () => {
     let hasEmbeddedCaptions: boolean | undefined;
 
     try {
-      const workerResult = await runMixInWorker(saveHandle, suggestedFileName, () => {
-        workerStartedWork = true;
-      });
+      const workerResult = await runMixInWorker(
+        saveHandle,
+        suggestedFileName,
+        () => {
+          workerStartedWork = true;
+        },
+        expandClipRanges(clips),
+        exportDecoderAccel,
+      );
       ({
         usedMode,
         fileName,
@@ -4714,6 +4809,7 @@ mixBtn.addEventListener('click', async () => {
         exactResolution: activeExactResolution(),
         audioOnly: cfg.audioOnly,
         writableStream,
+        decoderAccel: exportDecoderAccel,
         signal: activeAbort.signal,
         onTelemetry: handleMixerTelemetry,
         onProgress: updateProgressUI,
@@ -4797,7 +4893,46 @@ mixBtn.addEventListener('click', async () => {
     } else {
       jobStatusLabel.textContent = 'Export Failed';
       jobError.style.display = 'block';
-      jobError.textContent = err instanceof Error ? err.message : String(err);
+      const classified = classifyExportError(err, {
+        codec: clips[compat?.referenceIndex ?? 0]?.videoCodecString ??
+          clips[compat?.referenceIndex ?? 0]?.videoCodec,
+      });
+      jobError.textContent = classified.friendlyMessage;
+      // One-tap recovery: a different save place / download for write and
+      // quota failures (issues #27/#22), software decoder then on-device
+      // conversion for decoder failures (issue #21). Edits are untouched.
+      if (classified.kind === 'write' || classified.kind === 'quota') {
+        if (saveHandle && estimatedBytes <= 512 * 1024 * 1024) {
+          showExportRetry('Retry as a download', () => {
+            forceBlobNextExport = true;
+            mixBtn.click();
+          });
+        } else if (saveHandle) {
+          showExportRetry('Choose a different place & retry', () => mixBtn.click());
+        } else {
+          showExportRetry('Try again', () => mixBtn.click());
+        }
+      } else if (classified.kind === 'decoder') {
+        if (exportDecoderAccel !== 'prefer-software') {
+          showExportRetry('Retry with software decoder', () => {
+            nextExportDecoderAccel = 'prefer-software';
+            mixBtn.click();
+          });
+        } else {
+          showExportRetry('Convert clips & retry', () => {
+            void (async () => {
+              const targets = clips.filter((c) => c.width);
+              const outcome = await offerDecodeFix(targets, {
+                context: 'export',
+                apply: swapQueueClip,
+                force: true,
+              });
+              if (outcome.converted > 0) mixBtn.click();
+              else if (outcome.failed.length > 0) alert(outcome.failed.join('\n'));
+            })();
+          });
+        }
+      }
       void logError(
         'mix_error',
         err,
@@ -5592,9 +5727,12 @@ async function runBatch(files: File[]): Promise<void> {
           cancelled = true;
           break;
         }
-        const message = err instanceof Error ? err.message : String(err);
+        const message = classifyExportError(err).friendlyMessage;
         outcomes.push({ name: fileName, ok: false, message });
-        void logError('batch_item_error', err, 'runBatch', { fileName: file.name });
+        void logError('batch_item_error', err, 'runBatch', {
+          container: selectedContainer,
+          mode: selectedMode,
+        });
       }
     }
   } catch (err) {

@@ -21,6 +21,7 @@ import {
   withInbandParams,
   type InbandParams,
 } from './inband';
+import { GopTimestampGuard } from './exportErrors';
 import { SubtitleFeeder } from './subtitles';
 import type { ClipMetadata, MixSegment, TelemetryCallback } from '../types';
 
@@ -114,6 +115,9 @@ export async function runPacketCopy(
   let maxAudioEnd = 0;
   let videoSeq = 0;
   let audioSeq = 0;
+  // Guards against sources whose key packet steps a frame before the
+  // previous GOP's largest timestamp (issue #29); shifts that GOP forward.
+  const videoTimestampGuard = new GopTimestampGuard();
   let sentVideoMeta = false;
   let sentAudioMeta = false;
   let lastReportTs = 0;
@@ -174,7 +178,10 @@ export async function runPacketCopy(
           if (pkt.timestamp > targetEndAbs + 0.001) {
             break;
           }
-          const shiftedTs = Math.max(0, pkt.timestamp - vBaseTs + vClipStart);
+          const shiftedTs = videoTimestampGuard.next(
+            Math.max(0, pkt.timestamp - vBaseTs + vClipStart),
+            pkt.type === 'key',
+          );
           const cloned = pkt.clone({
             timestamp: shiftedTs,
             sequenceNumber: videoSeq++,
@@ -321,6 +328,7 @@ export async function runPacketCopy(
       inband: Boolean(inband),
       container: inband?.container ?? null,
       audioReencode: audioPlan ? audioPlan.codec : null,
+      timestampShiftedGops: videoTimestampGuard.shiftedGops,
     },
   });
   return segments;

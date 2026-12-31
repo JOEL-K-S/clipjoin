@@ -1,3 +1,8 @@
+import {
+  classifyPinSaveError,
+  storageQuotaDecision,
+  type PinSaveFailureReason,
+} from './engine/exportErrors';
 import type { SavedSession } from './session';
 import type { ClipMetadata } from './types';
 
@@ -31,7 +36,26 @@ function openDb(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('IndexedDB unavailable'));
+    // Another tab holding an old version open can block us indefinitely;
+    // surface it as a (transient) blocked-storage failure instead of hanging.
+    req.onblocked = () =>
+      reject(new DOMException('IndexedDB open blocked by another tab', 'InvalidStateError'));
   });
+}
+
+/**
+ * A pinned-clip save failure with a plain-language message and a machine
+ * readable reason for telemetry (issue #20). The original platform error is
+ * kept as `cause` for logs; it is never shown to the user as-is.
+ */
+export class PinSaveError extends Error {
+  readonly reason: PinSaveFailureReason;
+  constructor(slot: PinnedSlot, cause: unknown) {
+    const classified = classifyPinSaveError(cause, slot);
+    super(classified.friendlyMessage, { cause });
+    this.name = 'PinSaveError';
+    this.reason = classified.reason;
+  }
 }
 
 function slotKey(profile: string, slot: PinnedSlot): string {
@@ -68,36 +92,92 @@ function deleteKeys(db: IDBDatabase, keys: string[]): Promise<void> {
   });
 }
 
+async function savePinnedSlotOnce(
+  slot: PinnedSlot,
+  clip: ClipMetadata,
+  profile: string,
+): Promise<'handle' | 'file'> {
+  const db = await openDb();
+  try {
+    const record: StoredPinRecord = {
+      slot: slotKey(profile, slot),
+      name: clip.name,
+      fileHandle: clip.fileHandle,
+      file: clip.fileHandle ? undefined : clip.file,
+      savedAt: Date.now(),
+    };
+
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to save pinned clip'));
+      tx.onabort = () =>
+        reject(tx.error ?? new DOMException('Pinned clip save aborted', 'AbortError'));
+    });
+    if (profile === DEFAULT_PROFILE) {
+      // Legacy-key cleanup is housekeeping; the pin itself is already saved.
+      await deleteKeys(db, [slot]).catch(() => undefined);
+    }
+    return clip.fileHandle ? 'handle' : 'file';
+  } finally {
+    db.close();
+  }
+}
+
 export async function savePinnedSlot(
   slot: PinnedSlot,
   clip: ClipMetadata,
   profile: string = DEFAULT_PROFILE,
 ): Promise<'handle' | 'file'> {
   if (!clip.fileHandle && clip.sizeBytes > MAX_FALLBACK_FILE_BYTES) {
-    throw new Error(
-      'Without File System Access handles, only files under 180 MB can be pinned. Use the file picker button in Chrome/Edge to pin larger files.',
+    throw new PinSaveError(
+      slot,
+      new Error(
+        'Without File System Access handles, only files under 180 MB can be pinned. Use the file picker button in Chrome/Edge to pin larger files.',
+      ),
     );
   }
 
-  const db = await openDb();
-  const record: StoredPinRecord = {
-    slot: slotKey(profile, slot),
-    name: clip.name,
-    fileHandle: clip.fileHandle,
-    file: clip.fileHandle ? undefined : clip.file,
-    savedAt: Date.now(),
-  };
+  // Best effort: ask the browser to keep our storage (pins, session) from
+  // being evicted under pressure, and fail fast with a plain message when a
+  // stored file copy clearly cannot fit (issue #20 was a silent Safari
+  // quota/blocked failure). Handle-backed pins store almost nothing.
+  try {
+    await navigator.storage?.persist?.();
+    if (!clip.fileHandle) {
+      const { quota, usage } = (await navigator.storage?.estimate?.()) ?? {};
+      const decision = storageQuotaDecision({
+        estimatedBytes: clip.sizeBytes,
+        quota,
+        usage,
+        target: 'browser-storage',
+      });
+      if (!decision.ok) {
+        throw new DOMException('Pinned clip exceeds browser storage quota', 'QuotaExceededError');
+      }
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+      throw new PinSaveError(slot, err);
+    }
+    // persist()/estimate() unsupported — the save itself will surface errors.
+  }
 
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).put(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('Failed to save pinned clip'));
-  });
-  if (profile === DEFAULT_PROFILE) await deleteKeys(db, [slot]);
-  db.close();
-
-  return clip.fileHandle ? 'handle' : 'file';
+  // One retry for transient failures (aborted/blocked transaction, another
+  // tab briefly holding the database); quota/private failures won't heal.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await savePinnedSlotOnce(slot, clip, profile);
+    } catch (err) {
+      const classified = classifyPinSaveError(err, slot);
+      if (attempt === 0 && classified.transient) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        continue;
+      }
+      throw new PinSaveError(slot, err);
+    }
+  }
 }
 
 export async function getPinnedSummary(
