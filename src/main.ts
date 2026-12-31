@@ -53,8 +53,12 @@ import {
   FALLBACK_DOWNLOAD_MB,
   FALLBACK_MAX_INPUT_BYTES,
   chooseConvertMode,
+  convertBlockedMessage,
   convertWithFfmpeg,
+  deleteOpfsConversion,
+  hasOpfsSupport,
   isUnsupportedFormatError,
+  planConvertPath,
   type FfmpegConvertMode,
 } from './engine/ffmpegFallback';
 import {
@@ -1008,6 +1012,16 @@ async function offerFfmpegFallback(
   files: PendingInputFile[],
   failures: string[],
 ): Promise<ClipMetadata[]> {
+  // Unreadable containers need a full re-encode, whose output lives in
+  // memory — over 2 GB that cannot run here (unlike the audio-fix path).
+  const oversized = files.filter((f) => f.file.size > FALLBACK_MAX_INPUT_BYTES);
+  for (const item of oversized) {
+    failures.push(
+      `${item.file.name}: ${convertBlockedMessage(item.file.name, 'full-too-large')}`,
+    );
+  }
+  files = files.filter((f) => f.file.size <= FALLBACK_MAX_INPUT_BYTES);
+  if (files.length === 0) return [];
   const names = files.map((f) => f.file.name).join('\n');
   const ok = confirm(
     `${files.length} file(s) use a format this browser cannot read:\n${names}\n\n` +
@@ -1096,20 +1110,35 @@ async function convertClipForDecode(
   const mode = chooseConvertMode(clip);
   let modeUsed: FfmpegConvertMode = mode;
   let retried = false;
+  let opfsTempName: string | undefined;
   const started = performance.now();
   const file = await convertWithFfmpeg(clip.file, {
     signal: abort.signal,
     mode,
     videoCodec: clip.videoCodec,
     channels: clip.channels,
+    durationSec: clip.durationSec,
+    fps: clip.fps,
     onProgress: render,
+    onTempFile: (name) => {
+      opfsTempName = name;
+    },
     onModeUsed: (used, wasRetry) => {
       modeUsed = used;
       retried = wasRetry;
     },
   });
-  const fresh = await probeVideoFile(file, clip.id);
+  let fresh: ClipMetadata;
+  try {
+    fresh = await probeVideoFile(file, clip.id);
+  } catch (err) {
+    // The rebuilt file is unusable; don't leave its multi-GB temp behind.
+    void deleteOpfsConversion(opfsTempName);
+    throw err;
+  }
+  fresh.opfsTempName = opfsTempName;
   if (needsDecodeFix(fresh)) {
+    void deleteOpfsConversion(opfsTempName);
     throw new Error(`The converted copy of ${clip.name} still cannot be decoded by this browser.`);
   }
   setRanges(fresh, getRanges(clip));
@@ -1125,6 +1154,7 @@ async function convertClipForDecode(
     context: {
       modeUsed,
       retried,
+      largeFileStreamed: Boolean(opfsTempName),
       audioCodec: clip.audioCodecString ?? clip.audioCodec,
       videoCodec: clip.videoCodec,
       channels: clip.channels,
@@ -1137,6 +1167,10 @@ async function convertClipForDecode(
 function swapQueueClip(oldClip: ClipMetadata, fresh: ClipMetadata): void {
   const idx = clips.findIndex((c) => c.id === oldClip.id);
   if (idx >= 0) clips[idx] = fresh;
+  // A re-converted clip's previous on-disk copy is no longer referenced.
+  if (oldClip.opfsTempName && oldClip.opfsTempName !== fresh.opfsTempName) {
+    void deleteOpfsConversion(oldClip.opfsTempName);
+  }
   snapCache.clear();
   captionErrors.delete(oldClip.id);
   if (audioPreview.getState().clipId === oldClip.id) audioPreview.stop();
@@ -1167,13 +1201,24 @@ async function offerDecodeFix(
   const unique = [...new Map(targets.filter(needsDecodeFix).map((c) => [c.id, c])).values()];
   if (unique.length === 0 || decodeFixRunning || isBusy) return outcome;
 
-  const convertible = unique.filter((c) => c.sizeBytes <= FALLBACK_MAX_INPUT_BYTES);
-  const oversized = unique.filter((c) => c.sizeBytes > FALLBACK_MAX_INPUT_BYTES);
-  for (const clip of oversized) {
-    outcome.failed.push(
-      `${clip.name} is larger than 2 GB, which the in-browser converter cannot handle. ` +
-        `Convert its audio to AAC with a desktop tool first.`,
-    );
+  // Large files are welcome when only the audio needs fixing: the AAC track
+  // is extracted and the untouched video stream-remuxed to disk. Only a
+  // full re-encode (or a browser without OPFS) is blocked over 2 GB.
+  const plans = unique.map((clip) => ({
+    clip,
+    plan: planConvertPath({
+      mode: chooseConvertMode(clip),
+      sizeBytes: clip.sizeBytes,
+      durationSec: clip.durationSec,
+      channels: clip.channels,
+      opfsAvailable: hasOpfsSupport(),
+    }),
+  }));
+  const convertible = plans.filter((p) => p.plan.path !== 'blocked').map((p) => p.clip);
+  for (const { clip, plan } of plans) {
+    if (plan.path === 'blocked') {
+      outcome.failed.push(convertBlockedMessage(clip.name, plan.reason!, clip.channels));
+    }
   }
   if (convertible.length === 0) return outcome;
 
@@ -1678,6 +1723,7 @@ function removeClip(index: number): void {
     }
     if (audioPreview.getState().clipId === removed.id) audioPreview.stop();
     if (finalPreview.currentClipId === removed.id) stopFinalPreview();
+    void deleteOpfsConversion(removed.opfsTempName);
   }
   clips = clips.filter((_, i) => i !== index);
   recomputeAndRender();
@@ -3760,6 +3806,7 @@ clearBtn.addEventListener('click', () => {
   captionErrors.clear();
   audioPreview.stop();
   subtitlesBox.style.display = 'none';
+  for (const clip of clips) void deleteOpfsConversion(clip.opfsTempName);
   clips = [];
   compat = null;
   openTrimIds.clear();
@@ -4539,6 +4586,7 @@ function clearProjectState(): void {
   audioPreview.stop();
   stopFinalPreview();
   subtitlesBox.style.display = 'none';
+  for (const clip of clips) void deleteOpfsConversion(clip.opfsTempName);
   clips = [];
   compat = null;
   openTrimIds.clear();
@@ -4861,6 +4909,9 @@ async function runBatch(files: File[]): Promise<void> {
   const outcomes: BatchOutcome[] = [];
   let cancelled = false;
   const taken = new Set<string>();
+  // On-disk copies from large-file audio fixes; batch clips never enter the
+  // queue, so their temp files are deleted when the batch ends.
+  const batchTempNames = new Set<string>();
   const stamp = Date.now();
   try {
     const introSaved = await loadPinnedSlot('intro', profileState.active);
@@ -4907,7 +4958,14 @@ async function runBatch(files: File[]): Promise<void> {
           }
           if (batchDecodeFixChoice) {
             for (const blocker of blockers) {
-              if (blocker.sizeBytes > FALLBACK_MAX_INPUT_BYTES) continue;
+              const plan = planConvertPath({
+                mode: chooseConvertMode(blocker),
+                sizeBytes: blocker.sizeBytes,
+                durationSec: blocker.durationSec,
+                channels: blocker.channels,
+                opfsAvailable: hasOpfsSupport(),
+              });
+              if (plan.path === 'blocked') continue;
               const abort = new AbortController();
               activeAbort = abort;
               try {
@@ -4916,6 +4974,7 @@ async function runBatch(files: File[]): Promise<void> {
                   jobStatusLabel.textContent =
                     `Batch ${k + 1}/${files.length} · ${stage}${pct} ${blocker.name}`;
                 });
+                if (fresh.opfsTempName) batchTempNames.add(fresh.opfsTempName);
                 const idx = job.clips.findIndex((c) => c.id === blocker.id);
                 if (idx >= 0) job.clips[idx] = fresh;
                 if (intro && blocker.id.startsWith(intro.id)) {
@@ -5007,6 +5066,7 @@ async function runBatch(files: File[]): Promise<void> {
       message: err instanceof Error ? err.message : String(err),
     });
   } finally {
+    for (const name of batchTempNames) void deleteOpfsConversion(name);
     cancelBtn.style.display = 'none';
     jobStatusLabel.textContent = summarizeBatch(outcomes, cancelled);
     const pct = files.length ? (outcomes.length / files.length) * 100 : 0;
