@@ -1,4 +1,5 @@
 import type { ClipMetadata, CompatibilityReport, MixMode, UsedMode } from '../types';
+import { needsAudioFix, needsDecodeFix, undecodableAudioMessage } from './codecHelp';
 import { assertClipDecodable } from './common';
 
 export const MIN_GAIN_DB = -24;
@@ -107,6 +108,30 @@ export function chooseMixPlan(mode: MixMode, compat: CompatibilityReport, opts: 
 }
 
 /**
+ * Clips that block the chosen plan because this browser cannot decode them.
+ * A pure packet copy needs no decoders at all, so matching Dolby-audio
+ * clips join losslessly without conversion; the audio plan needs audio
+ * decoders; a full re-encode needs both. The UI offers the FFmpeg decode
+ * fix for exactly these clips before showing a preflight error.
+ */
+export function decodeBlockersForPlan(
+  clips: ClipMetadata[],
+  mode: MixMode,
+  compat: CompatibilityReport,
+  opts: PlanOptions = {},
+): ClipMetadata[] {
+  const plan = chooseMixPlan(mode, compat, opts);
+  if (plan === 'copy') return [];
+  const seen = new Set<string>();
+  return clips.filter((clip) => {
+    const blocks = plan === 'audio' ? needsAudioFix(clip) : needsDecodeFix(clip);
+    if (!blocks || seen.has(clip.id)) return false;
+    seen.add(clip.id);
+    return true;
+  });
+}
+
+/**
  * Checks that a mix can succeed before any output file is created.
  * Returns a user-facing error message, or null when the job can start.
  */
@@ -140,7 +165,7 @@ export function preflightMix(
   if (plan === 'audio') {
     const bad = clips.find((c) => c.hasAudio && !c.canDecodeAudio);
     if (bad) {
-      return `Browser cannot decode audio codec '${bad.audioCodecString ?? bad.audioCodec ?? 'unknown'}' in ${bad.name}.`;
+      return undecodableAudioMessage(bad);
     }
   }
   if (plan === 'reencode') {

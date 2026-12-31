@@ -644,6 +644,24 @@ button:disabled {
   background: var(--orange-tint);
   color: var(--orange-text);
 }
+.tag-audio-fix {
+  appearance: none;
+  border: 1px solid var(--orange);
+  background: var(--orange-tint);
+  color: var(--orange-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.67rem;
+  font-weight: 700;
+}
+.tag-audio-fix:hover:not(:disabled) {
+  background: var(--orange);
+  color: #ffffff;
+}
+.tag-audio-fix:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
 
 .clip-specs {
   margin-top: 0.25rem;
@@ -3392,6 +3410,22 @@ body[data-ui='simple'][data-easy-screen='merge'] .sequence-panel {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 4px 12px rgba(255, 149, 0, 0.4);
 }
 .easy-thumb-trimmed .sf { width: 17px; height: 17px; }
+.easy-thumb-audio-fix {
+  position: absolute;
+  top: 8px;
+  left: 44px;
+  max-width: calc(100% - 92px);
+  padding: 0.28rem 0.55rem;
+  border-radius: 999px;
+  background: var(--orange);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 4px 12px rgba(255, 149, 0, 0.4);
+  font-weight: 700;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .easy-thumb-remove {
   appearance: none;
   cursor: pointer;

@@ -3,6 +3,7 @@ import {
   chooseMixPlan,
   clipGainLinear,
   clipsMatchExactSize,
+  decodeBlockersForPlan,
   describeExportPlan,
   formatGainDb,
   hasCustomAudioGain,
@@ -33,7 +34,7 @@ describe('preflightMix', () => {
   it('refuses re-encoding clips the browser cannot decode', () => {
     const clips = [...mismatched, makeClip({ name: 'phone.mp4', videoCodec: 'hevc', canDecodeVideo: false })];
     expect(preflightMix(clips, 'auto', analyzeCompatibility(clips))).toMatch(
-      /cannot decode video codec .* phone\.mp4/,
+      /can't decode the video .* phone\.mp4/,
     );
   });
 
@@ -115,7 +116,7 @@ describe('chooseMixPlan', () => {
     expect(preflightMix(clips, 'auto', analyzeCompatibility(clips))).toBeNull();
     clips[1].canDecodeAudio = false;
     expect(preflightMix(clips, 'auto', analyzeCompatibility(clips))).toMatch(
-      /cannot decode audio codec .* cd\.mp4/,
+      /can't decode the .* audio in cd\.mp4/,
     );
   });
 
@@ -249,6 +250,62 @@ describe('exact-size (Easy Portrait/Landscape) plan logic', () => {
     const msg = preflightMix(clips, 'auto', analyzeCompatibility(clips), {
       exactResolution: exactPortraitMiss,
     });
-    expect(msg).toMatch(/cannot decode video codec .* phone\.mp4/);
+    expect(msg).toMatch(/can't decode the video .* phone\.mp4/);
+  });
+});
+
+describe('decodeBlockersForPlan (Dolby ec-3 audio)', () => {
+  const dolby = () =>
+    makeClip({
+      name: 'movie.mkv',
+      audioCodec: null,
+      audioCodecString: 'ec-3',
+      channels: 6,
+      canDecodeAudio: false,
+    });
+
+  it('never blocks a pure lossless copy of matching Dolby clips', () => {
+    const clips = [dolby(), dolby()];
+    const compat = analyzeCompatibility(clips);
+    expect(chooseMixPlan('auto', compat)).toBe('copy');
+    expect(decodeBlockersForPlan(clips, 'auto', compat)).toEqual([]);
+    expect(decodeBlockersForPlan(clips, 'copy', compat)).toEqual([]);
+    expect(preflightMix(clips, 'auto', compat)).toBeNull();
+  });
+
+  it('blocks the audio plan and the re-encode plan, naming Dolby plainly', () => {
+    const clips = [makeClip({ name: 'main.mp4', durationSec: 60 }), dolby()];
+    // Audio differs (AAC vs ec-3) but video matches: audio plan.
+    const compat = analyzeCompatibility(clips);
+    expect(chooseMixPlan('auto', compat)).toBe('audio');
+    expect(decodeBlockersForPlan(clips, 'auto', compat).map((c) => c.name)).toEqual(['movie.mkv']);
+    const msg = preflightMix(clips, 'auto', compat);
+    expect(msg).toMatch(/Dolby Digital Plus \(ec-3\)/);
+    expect(msg).toMatch(/Convert just the audio to AAC/);
+    // Forced re-encode blocks on the same clip.
+    expect(decodeBlockersForPlan(clips, 'reencode', compat).map((c) => c.name)).toEqual([
+      'movie.mkv',
+    ]);
+  });
+
+  it('blocks re-encode on undecodable video, but not the audio plan', () => {
+    const clips = [
+      makeClip({ name: 'main.mp4', durationSec: 60, canDecodeVideo: false }),
+      makeClip({ name: 'cd.mp4', sampleRate: 44100, canDecodeVideo: false }),
+    ];
+    const compat = analyzeCompatibility(clips);
+    expect(chooseMixPlan('auto', compat)).toBe('audio');
+    expect(decodeBlockersForPlan(clips, 'auto', compat)).toEqual([]);
+    expect(decodeBlockersForPlan(clips, 'reencode', compat)).toHaveLength(2);
+  });
+
+  it('dedupes expanded trim parts of the same clip', () => {
+    const clip = dolby();
+    const part = { ...clip, id: `${clip.id}#2` };
+    const clips = [clip, part, makeClip({ name: 'other.mp4', width: 640 })];
+    const blockers = decodeBlockersForPlan(clips, 'reencode', analyzeCompatibility(clips));
+    expect(blockers.map((c) => c.id)).toEqual([clip.id, part.id]);
+    const sameId = [clip, { ...clip }, makeClip({ name: 'other.mp4', width: 640 })];
+    expect(decodeBlockersForPlan(sameId, 'reencode', analyzeCompatibility(sameId))).toHaveLength(1);
   });
 });

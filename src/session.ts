@@ -210,8 +210,11 @@ export function sessionResumeDecision(raw: unknown, now = Date.now()): ResumeDec
 
 export function toSessionEntry(clip: ClipMetadata): SessionEntry {
   return {
-    name: clip.name,
-    sizeBytes: clip.sizeBytes,
+    // A converted clip (e.g. Dolby audio fixed to AAC) has no handle and
+    // its file only exists in memory, so remember the original file's
+    // identity: resume asks the user to locate it and re-offers conversion.
+    name: clip.sourceName ?? clip.name,
+    sizeBytes: clip.sourceSizeBytes ?? clip.sizeBytes,
     lastModified: clip.file.lastModified ?? 0,
     durationSec: clip.durationSec,
     fileHandle: clip.fileHandle,

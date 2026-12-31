@@ -1,5 +1,6 @@
 import { DEFAULT_CAPTION_MODEL, nextCueId } from './captions';
 import type { CaptionWorkerRequest, CaptionWorkerResponse } from './captionWorker';
+import { friendlyAudioCodecName } from './engine/codecHelp';
 import { getRanges } from './trimRanges';
 import type { CaptionCue, ClipMetadata } from './types';
 
@@ -60,7 +61,12 @@ export function generateClipCaptions(
     return Promise.reject(new Error('This clip has no audio track to transcribe.'));
   }
   if (!clip.canDecodeAudio) {
-    return Promise.reject(new Error('This clip’s audio codec cannot be decoded in this browser.'));
+    return Promise.reject(
+      new Error(
+        `This browser can't decode the ${friendlyAudioCodecName(clip.audioCodec, clip.audioCodecString)} audio, ` +
+          `so captions can't listen to it. Convert just the audio to AAC first (the video stays untouched).`,
+      ),
+    );
   }
   if (options.signal?.aborted) {
     return Promise.reject(new DOMException('Caption generation cancelled.', 'AbortError'));

@@ -1,5 +1,6 @@
 import { QUALITY_HIGH, QUALITY_LOW, QUALITY_MEDIUM, type Quality, type VideoCodec } from 'mediabunny';
 import type { ClipMetadata, MixProgress, QualityPreset, TargetFps, TargetResolution } from '../types';
+import { undecodableAudioMessage, undecodableVideoMessage } from './codecHelp';
 
 export function makeEven(n: number): number {
   const rounded = Math.round(n);
@@ -111,14 +112,10 @@ export function isAbortError(err: unknown): boolean {
 
 export function assertClipDecodable(clip: ClipMetadata): void {
   if (!clip.canDecodeVideo) {
-    throw new Error(
-      `Browser cannot decode video codec '${clip.videoCodecString ?? clip.videoCodec ?? 'unknown'}' in ${clip.name}. Try converting to H.264/AVC externally or using a browser with HEVC/AV1 support.`,
-    );
+    throw new Error(undecodableVideoMessage(clip));
   }
   if (clip.hasAudio && !clip.canDecodeAudio) {
-    throw new Error(
-      `Browser cannot decode audio codec '${clip.audioCodecString ?? clip.audioCodec ?? 'unknown'}' in ${clip.name}.`,
-    );
+    throw new Error(undecodableAudioMessage(clip));
   }
 }
 

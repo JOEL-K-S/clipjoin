@@ -61,6 +61,22 @@ describe('session entries', () => {
     expect(restored.captions![0]).toMatchObject({ id: 'c1', startSec: 1, endSec: 5, text: 'Hello everyone' });
   });
 
+  it('remembers the original file identity for a converted (Dolby-fixed) clip', () => {
+    const clip = makeClip({
+      name: 'movie (converted).mp4',
+      sizeBytes: 900_000,
+      sourceName: 'movie.mkv',
+      sourceSizeBytes: 1_200_000,
+      file: fakeFile('movie (converted).mp4', 900_000),
+    });
+    const entry = toSessionEntry(clip);
+    // Resume asks the user to locate the original, which then matches.
+    expect(entry).toMatchObject({ name: 'movie.mkv', sizeBytes: 1_200_000 });
+    expect(entry.fileHandle).toBeUndefined();
+    const original = fakeFile('movie.mkv', 1_200_000);
+    expect(matchFilesToEntries([entry], [0], [original]).get(0)).toBe(original);
+  });
+
   it('clamps trims to a clip that got shorter and drops parts past its end', () => {
     const entry = {
       name: 'a',
