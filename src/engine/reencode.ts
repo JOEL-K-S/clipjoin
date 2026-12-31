@@ -71,6 +71,11 @@ export async function runWebCodecsReencode(
     width,
     height,
   );
+  if (!videoCodec) {
+    throw new Error(
+      `This browser can't encode ${width}×${height} video. Choose 1080 quality (smaller & faster) or try another browser.`,
+    );
+  }
   const fullCodecString = await resolveMatchingFullCodecString(
     videoCodec,
     ref.videoCodec,

@@ -235,7 +235,7 @@
           </span>
         </span>
         <span class="format-name">Video</span>
-        <span class="format-size">Join &amp; trim</span>
+        <span class="format-size">Join &amp; trim videos</span>
       </button>
       <button type="button" class="format-card mode-audio" id="modeAudioBtn" role="radio" aria-checked="false" data-output-kind="audio">
         <span class="format-shape-wrap" aria-hidden="true">
@@ -244,7 +244,7 @@
           </span>
         </span>
         <span class="format-name">Audio</span>
-        <span class="format-size">Sound only</span>
+        <span class="format-size">Songs, voice notes &amp; videos</span>
       </button>
     </div>
     <p class="easy-output-note" id="modeStartNote" role="status" hidden></p>
@@ -431,6 +431,19 @@
           </button>
         </div>
         <p class="easy-output-note" id="easyOutputNote" role="status" hidden>These videos have no sound.</p>
+        <div class="easy-quality" id="easyQuality" hidden>
+          <div class="easy-quality-switch" role="radiogroup" aria-label="Export quality">
+            <button type="button" class="easy-quality-btn" data-easy-quality="original" role="radio" aria-checked="false">
+              <span class="easy-quality-name" id="easyQualityOriginalName">4K · Original quality</span>
+              <span class="easy-quality-size" id="easyQualityOriginalSize"></span>
+            </button>
+            <button type="button" class="easy-quality-btn is-selected" data-easy-quality="1080" role="radio" aria-checked="true">
+              <span class="easy-quality-name">1080 · Smaller &amp; faster</span>
+              <span class="easy-quality-size" id="easyQuality1080Size"></span>
+            </button>
+          </div>
+          <p class="easy-quality-note" id="easyQualityNote" role="status" hidden></p>
+        </div>
       </div>
       <div class="easy-merge-summary easy-only" id="easyMergeSummary" aria-label="Videos to merge"></div>
       <div class="panel-head compact adv-only">

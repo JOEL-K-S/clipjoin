@@ -211,6 +211,11 @@ import {
   easyMergeSummary,
   easyOutputSwitch,
   easyOutputNote,
+  easyQuality,
+  easyQualityNote,
+  easyQualityOriginalName,
+  easyQualityOriginalSize,
+  easyQuality1080Size,
   easyPreviewStage,
   easyPreviewVideo,
   easyPreviewPoster,
@@ -227,17 +232,27 @@ import {
 } from './ui/dom';
 import {
   easyFormatDimensions,
+  easyQualityDimensions,
+  effectiveEasyQualityTier,
   guessEasyFormat,
+  highestQualityTier,
+  qualityTierLabel,
   resolveEasyFormat,
+  resolveEasyQualityChoice,
   resolveExportConfig,
   resolveInitialUiMode,
   resolveOutputKind,
   shouldPromptAdvanced,
+  someClipsBelowTier,
+  sourceExceeds4k,
   type AdvancedExportState,
   type EasyFormat,
+  type EasyQualityChoice,
+  type EasyQualityTier,
   type OutputKind,
   type UiMode,
 } from './ui/viewMode';
+import { canEncodeVideoSize } from './gpu';
 import { updateEnvironmentBadges } from './ui/environment';
 import {
   clipTrimmedDuration,
@@ -380,6 +395,53 @@ function audioOnlySelected(): boolean {
  */
 let formatManuallyChosen = false;
 
+/**
+ * Easy export quality: 1080 by default (smaller & faster). When the
+ * highest-resolution source is above 1080-class, Preview offers original
+ * quality (1440/4K) instead. Session-saved with the project, reset on a
+ * new project; never leaks into Advanced's own resolution controls.
+ */
+let selectedEasyQuality: EasyQualityChoice = '1080';
+/** Plain-language note when this device can't encode the original tier. */
+let qualityCapabilityNote: string | null = null;
+let qualityCheckToken = 0;
+
+function highestSourceTier(): EasyQualityTier {
+  return highestQualityTier(clips);
+}
+
+function effectiveQualityTier(choice: EasyQualityChoice = selectedEasyQuality): EasyQualityTier {
+  return effectiveEasyQualityTier(choice, highestSourceTier());
+}
+
+function setEasyQuality(choice: EasyQualityChoice): void {
+  if (isBusy || choice === selectedEasyQuality) return;
+  selectedEasyQuality = choice;
+  qualityCapabilityNote = null;
+  snapCache.clear();
+  renderQueue();
+  scheduleProjectSave();
+  if (choice !== 'original') return;
+  // Original quality may need a 1440/4K encode this device can't do.
+  // Packet-copy needs no encoder, so only check when a re-encode is planned;
+  // if unsupported, fall back to 1080 with a plain note, never mid-export.
+  const tier = effectiveQualityTier(choice);
+  const dims = easyQualityDimensions(selectedEasyFormat, tier);
+  const plan = compat
+    ? describeExportPlan('auto', analyzeCompatibility(expandClipRanges(clips)), planOptions())
+    : null;
+  if (plan && plan.kind !== 'reencode') return;
+  const token = ++qualityCheckToken;
+  void canEncodeVideoSize(dims.width, dims.height).then((ok) => {
+    if (ok || token !== qualityCheckToken || selectedEasyQuality !== 'original' || isBusy) return;
+    selectedEasyQuality = '1080';
+    qualityCapabilityNote = `This device can't make ${qualityTierLabel(tier)} video, so 1080 is selected — smaller & faster.`;
+    snapCache.clear();
+    renderQueue();
+    scheduleProjectSave();
+  });
+}
+
 /** Pure audio files (no picture track) — they can never become a video. */
 function hasPureAudioClips(): boolean {
   return clips.some((c) => !c.width && !c.height);
@@ -415,7 +477,9 @@ function formatSwitchHtml(): string {
   return `<div class="easy-format-switch" role="group" aria-label="Video shape">${side('portrait', 'Portrait', '9:16')}${side('landscape', 'Landscape', '16:9')}</div>`;
 }
 
-function activeExportConfig(): AdvancedExportState {
+function activeExportConfig(
+  qualityChoice: EasyQualityChoice = selectedEasyQuality,
+): AdvancedExportState {
   return resolveExportConfig(
     currentUiMode,
     {
@@ -431,6 +495,7 @@ function activeExportConfig(): AdvancedExportState {
     },
     selectedEasyFormat,
     selectedOutputKind,
+    effectiveQualityTier(qualityChoice),
   );
 }
 
@@ -438,7 +503,10 @@ function activeExportConfig(): AdvancedExportState {
 function activeExactResolution(): { width: number; height: number } | undefined {
   const cfg = activeExportConfig();
   if (!cfg.forceExactResolution || cfg.audioOnly) return undefined;
-  return exactResolutionForTarget(cfg.targetResolution) ?? easyFormatDimensions(selectedEasyFormat);
+  return (
+    exactResolutionForTarget(cfg.targetResolution) ??
+    easyQualityDimensions(selectedEasyFormat, effectiveQualityTier())
+  );
 }
 
 function setEasyScreen(screen: EasyScreen, focusHeading = true): void {
@@ -1373,8 +1441,10 @@ function handleWorkerOutboundTelemetry(msg: Extract<WorkerOutboundMessage, { typ
   });
 }
 
-function estimateOutputBytes(): { bytes: number; label: string } {
-  const cfg = activeExportConfig();
+function estimateOutputBytes(
+  qualityChoice: EasyQualityChoice = selectedEasyQuality,
+): { bytes: number; label: string } {
+  const cfg = activeExportConfig(qualityChoice);
   if (cfg.audioOnly) {
     const totalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
     const bytes = estimateAudioOnlyBytes(totalDur, audioOnlyChannels(clips));
@@ -1383,7 +1453,7 @@ function estimateOutputBytes(): { bytes: number; label: string } {
   const willReencode =
     cfg.mode === 'reencode' ||
     (cfg.mode === 'auto' &&
-      Boolean(compat && chooseMixPlan('auto', compat, planOptions()) === 'reencode'));
+      Boolean(compat && chooseMixPlan('auto', compat, planOptions(cfg)) === 'reencode'));
 
   if (!willReencode) {
     const bytes = clips.reduce((acc, c) => {
@@ -1393,20 +1463,27 @@ function estimateOutputBytes(): { bytes: number; label: string } {
     return { bytes, label: `~${fmtSize(bytes)} (Lossless)` };
   }
 
-  const refHeight =
-    cfg.targetResolution === '4k'
+  const exact = exactResolutionForTarget(cfg.targetResolution);
+  const refShortSide = exact
+    ? Math.min(exact.width, exact.height)
+    : cfg.targetResolution === '4k'
       ? 2160
-      : cfg.targetResolution === '1080p' ||
-          cfg.targetResolution === 'landscape-1080' ||
-          cfg.targetResolution === 'portrait-1080'
+      : cfg.targetResolution === '1080p'
         ? 1080
         : cfg.targetResolution === '720p'
           ? 720
-          : (clips[compat?.referenceIndex ?? 0]?.height ?? 1080);
+          : Math.min(
+              clips[compat?.referenceIndex ?? 0]?.width ?? 1920,
+              clips[compat?.referenceIndex ?? 0]?.height ?? 1080,
+            );
 
-  const tier = refHeight >= 1800 ? '4k' : refHeight >= 900 ? '1080p' : '720p';
-  const mbpsTable: Record<'4k' | '1080p' | '720p', Record<QualityPreset, number>> = {
+  const tier =
+    refShortSide >= 1800 ? '4k' : refShortSide >= 1300 ? '1440p' : refShortSide >= 900 ? '1080p' : '720p';
+  // Mirrors the encoder's resolution-scaled bitrate (QUALITY_HIGH in Easy):
+  // 4K gets ~3.5x the 1080 bitrate so it isn't starved, 1440 ~1.8x.
+  const mbpsTable: Record<'4k' | '1440p' | '1080p' | '720p', Record<QualityPreset, number>> = {
     '4k': { compact: 12, balanced: 20, high: 35 },
+    '1440p': { compact: 6, balanced: 10, high: 18 },
     '1080p': { compact: 3.5, balanced: 6, high: 10 },
     '720p': { compact: 2, balanced: 3.5, high: 5.5 },
   };
@@ -1459,7 +1536,7 @@ function updatePlanBadge(): void {
         : plan.kind === 'audio'
           ? 'Ready — video untouched, sound evened out'
           : 'Ready — ClipJoin will prepare your videos';
-    const dims = easyFormatDimensions(selectedEasyFormat);
+    const dims = activeExactResolution() ?? easyFormatDimensions(selectedEasyFormat);
     planDetail.textContent =
       plan.kind === 'reencode'
         ? `ClipJoin will fit ${clips.length === 1 ? 'your video' : 'everything'} into ${selectedEasyFormat === 'portrait' ? 'Portrait' : 'Landscape'} (${dims.width}×${dims.height}) for you.`
@@ -2331,7 +2408,14 @@ function updateEasyWizard(totalDur: number): void {
     btn.disabled = isBusy;
   }
   const addTitleSpan = easyAddTitle.querySelector('span');
-  if (addTitleSpan) addTitleSpan.textContent = audioOnlySelected() ? 'Add media' : 'Add videos';
+  if (addTitleSpan) {
+    addTitleSpan.textContent = audioOnlySelected() ? 'Add audio or videos' : 'Add videos';
+  }
+  const addLabel = easyAddBtn.querySelector('.easy-add-label');
+  if (addLabel) {
+    addLabel.textContent = audioOnlySelected() ? 'Add audio or videos' : 'Add videos';
+  }
+  easyAddGrid.setAttribute('aria-label', audioOnlySelected() ? 'Added audio and videos' : 'Added videos');
 
   // No sound anywhere: audio-only has nothing to export, so fall back to
   // Video (in place, no re-render) and say why under the switch.
@@ -2376,6 +2460,38 @@ function updateEasyWizard(totalDur: number): void {
     : clips.length > 0 && !queueHasAudio
       ? 'These videos have no sound, so audio-only export is unavailable.'
       : "Audio only exports just the sound of the trimmed sequence as an M4A file (OGG where AAC encoding is unavailable). Shape, container and resolution don't apply.";
+
+  // Quality switch (Preview): only when the highest source is above
+  // 1080-class. Audio-only keeps the space reserved (invisible, disabled)
+  // so toggling Video/Audio never jumps the layout.
+  const highestTier = highestSourceTier();
+  const showQuality = highestTier !== '1080' && clips.length > 0;
+  easyQuality.hidden = !showQuality;
+  easyQuality.classList.toggle('is-reserved', showQuality && audioOnlySelected());
+  if (showQuality) {
+    easyQualityOriginalName.textContent = `${qualityTierLabel(highestTier)} · Original quality`;
+    easyQualityOriginalSize.textContent = estimateOutputBytes('original').label.replace(
+      /\s*\(.*\)$/,
+      '',
+    );
+    easyQuality1080Size.textContent = estimateOutputBytes('1080').label.replace(/\s*\(.*\)$/, '');
+    easyQuality.querySelectorAll<HTMLButtonElement>('[data-easy-quality]').forEach((btn) => {
+      const on = btn.dataset.easyQuality === selectedEasyQuality;
+      btn.classList.toggle('is-selected', on);
+      btn.setAttribute('aria-checked', String(on));
+      btn.disabled = isBusy || audioOnlySelected();
+    });
+    const notes: string[] = [];
+    if (qualityCapabilityNote) notes.push(qualityCapabilityNote);
+    if (selectedEasyQuality === 'original' && someClipsBelowTier(clips, highestTier)) {
+      notes.push('Some clips will be enlarged.');
+    }
+    if (selectedEasyQuality === 'original' && sourceExceeds4k(clips)) {
+      notes.push('Original quality is capped at 4K.');
+    }
+    easyQualityNote.hidden = notes.length === 0;
+    easyQualityNote.textContent = notes.join(' ');
+  }
 
   // Top format switchers (Add / Edit / Preview; the focused editor's is
   // rebuilt with its header and already carries the current state).
@@ -2429,7 +2545,8 @@ function updateEasyWizard(totalDur: number): void {
       ? ''
       : `<svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v4l2.5 2"/></svg><span>${clips.length} · ${fmtDuration(totalDur)}</span>`;
   addNextBtn.disabled = !ready;
-  addNextHint.textContent = clips.length >= 1 ? '' : 'Add a video';
+  addNextHint.textContent =
+    clips.length >= 1 ? '' : audioOnlySelected() ? 'Add audio or a video' : 'Add a video';
   addBackBtn.disabled = isBusy;
 
   // Edit screen.
@@ -2438,7 +2555,7 @@ function updateEasyWizard(totalDur: number): void {
   editBackBtn.disabled = isBusy;
 
   // Merge screen: visual sequence, format, length, approx size.
-  const dims = easyFormatDimensions(selectedEasyFormat);
+  const dims = easyQualityDimensions(selectedEasyFormat, effectiveQualityTier());
   const chips = clips
     .map(
       (c, i) =>
@@ -3405,9 +3522,12 @@ function updateEmbedCaptionsControl(): void {
     : 'Add or auto-generate captions inside any clip’s Trim drawer to embed a soft WebVTT subtitle track.';
 }
 
-function planOptions(): PlanOptions {
-  const cfg = activeExportConfig();
-  const exact = activeExactResolution();
+function planOptions(cfg: AdvancedExportState = activeExportConfig()): PlanOptions {
+  const exact =
+    cfg.forceExactResolution && !cfg.audioOnly
+      ? (exactResolutionForTarget(cfg.targetResolution) ??
+        easyQualityDimensions(selectedEasyFormat, effectiveQualityTier()))
+      : undefined;
   return {
     matchLoudness: cfg.matchLoudness,
     audioGain: cfg.mode !== 'copy' && hasCustomAudioGain(clips),
@@ -3634,6 +3754,8 @@ clearBtn.addEventListener('click', () => {
   sessionCompletedAt = null;
   sessionInterrupted = false;
   formatManuallyChosen = false;
+  selectedEasyQuality = '1080';
+  qualityCapabilityNote = null;
   cancelCaptionJob(true);
   captionErrors.clear();
   audioPreview.stop();
@@ -4165,6 +4287,7 @@ function buildSavedSession(): SavedSession | null {
     entries: clips.map(toSessionEntry),
     format: selectedEasyFormat,
     outputKind: selectedOutputKind,
+    easyQuality: selectedEasyQuality,
     easyScreen,
     focusedIndex: focusedIndex >= 0 ? focusedIndex : null,
     uiMode: currentUiMode,
@@ -4425,6 +4548,8 @@ function clearProjectState(): void {
   sessionCompletedAt = null;
   sessionInterrupted = false;
   formatManuallyChosen = false;
+  selectedEasyQuality = '1080';
+  qualityCapabilityNote = null;
 }
 
 async function startNewProject(): Promise<void> {
@@ -4455,6 +4580,8 @@ async function resumeProject(): Promise<void> {
       // choice just isn't remembered
     }
   }
+  selectedEasyQuality = resolveEasyQualityChoice(session.easyQuality);
+  qualityCapabilityNote = null;
   if (session.outputKind) {
     selectedOutputKind = session.outputKind;
     try {
@@ -5084,6 +5211,11 @@ easyOutputSwitch.addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-output-kind]');
   if (!btn || btn.disabled) return;
   setOutputKind(btn.dataset.outputKind as OutputKind);
+});
+easyQuality.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-easy-quality]');
+  if (!btn || btn.disabled) return;
+  setEasyQuality(btn.dataset.easyQuality as EasyQualityChoice);
 });
 
 initGlobalErrorHandlers();

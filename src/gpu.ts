@@ -91,14 +91,29 @@ export async function selectBestVideoCodec(
   preferredCodecs: VideoCodec[],
   width: number,
   height: number,
-): Promise<{ codec: VideoCodec; preferHardware: boolean }> {
+): Promise<{ codec: VideoCodec | null; preferHardware: boolean }> {
   for (const codec of preferredCodecs) {
     if (await isHardwareEncodeSupported(codec, width, height)) {
       return { codec, preferHardware: true };
     }
   }
   const fallback = await getFirstEncodableVideoCodec(preferredCodecs, { width, height });
-  return { codec: fallback ?? 'avc', preferHardware: false };
+  // Null means this browser truly cannot encode at this size — callers must
+  // say so plainly instead of failing obscurely mid-export.
+  return { codec: fallback, preferHardware: false };
+}
+
+/** True when the browser can encode any preferred codec at exactly this size. */
+export async function canEncodeVideoSize(width: number, height: number): Promise<boolean> {
+  try {
+    const codec = await getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], {
+      width,
+      height,
+    });
+    return codec !== null;
+  } catch {
+    return false;
+  }
 }
 
 export async function detectGpuCapabilities(): Promise<GpuCapabilities> {

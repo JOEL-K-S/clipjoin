@@ -5,6 +5,8 @@ export type SessionUiMode = 'simple' | 'advanced';
 export type SessionEasyFormat = 'portrait' | 'landscape';
 export type SessionEasyScreen = 'format' | 'add' | 'edit' | 'merge';
 export type SessionOutputKind = 'video' | 'audio';
+/** Easy export quality: 1080 default, or the source's original class (1440/4K). */
+export type SessionEasyQuality = '1080' | 'original';
 
 /** A saved project older than this is treated as expired and cleared silently. */
 export const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -33,6 +35,8 @@ export interface SavedSession {
   format?: SessionEasyFormat;
   /** Video vs audio-only output, chosen on the Preview/Export screen. */
   outputKind?: SessionOutputKind;
+  /** Easy quality choice from the Preview screen (only offered above 1080 sources). */
+  easyQuality?: SessionEasyQuality;
   easyScreen?: SessionEasyScreen;
   /** Index into entries of the clip open in the focused editor, if any. */
   focusedIndex?: number | null;
@@ -58,6 +62,7 @@ export interface SessionSummary {
   names: string[];
   format: SessionEasyFormat | null;
   outputKind: SessionOutputKind | null;
+  easyQuality: SessionEasyQuality | null;
   easyScreen: SessionEasyScreen | null;
   uiMode: SessionUiMode | null;
   savedAt: number;
@@ -181,6 +186,8 @@ export function sessionResumeDecision(raw: unknown, now = Date.now()): ResumeDec
     raw.format === 'portrait' || raw.format === 'landscape' ? raw.format : undefined;
   const outputKind =
     raw.outputKind === 'video' || raw.outputKind === 'audio' ? raw.outputKind : undefined;
+  const easyQuality =
+    raw.easyQuality === '1080' || raw.easyQuality === 'original' ? raw.easyQuality : undefined;
   const easyScreen =
     raw.easyScreen === 'format' ||
     raw.easyScreen === 'add' ||
@@ -206,6 +213,7 @@ export function sessionResumeDecision(raw: unknown, now = Date.now()): ResumeDec
       entries,
       ...(format ? { format } : {}),
       ...(outputKind ? { outputKind } : {}),
+      ...(easyQuality ? { easyQuality } : {}),
       ...(easyScreen ? { easyScreen } : {}),
       focusedIndex,
       ...(uiMode ? { uiMode } : {}),
@@ -319,6 +327,7 @@ export function summarizeSession(s: SavedSession): SessionSummary {
     names: s.entries.map((e) => e.name),
     format: s.format ?? null,
     outputKind: s.outputKind ?? null,
+    easyQuality: s.easyQuality ?? null,
     easyScreen: s.easyScreen ?? null,
     uiMode: s.uiMode ?? null,
     savedAt: s.savedAt,
