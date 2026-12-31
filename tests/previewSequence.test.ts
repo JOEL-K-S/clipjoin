@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPreviewSequence,
   previewElapsedAt,
+  previewSegmentAtTime,
   previewSegmentProgress,
   previewTotalDuration,
 } from '../src/previewSequence';
@@ -79,5 +80,16 @@ describe('preview position helpers', () => {
     expect(previewSegmentProgress(segments[1], 10)).toBe(0.5);
     expect(previewSegmentProgress(segments[1], 15)).toBe(1);
     expect(previewSegmentProgress(segments[1], 99)).toBe(1);
+  });
+
+  it('maps a seeker position back to segment + source time, clamped', () => {
+    expect(previewSegmentAtTime(segments, 0)).toEqual({ index: 0, sourceTime: 0 });
+    expect(previewSegmentAtTime(segments, 4)).toEqual({ index: 0, sourceTime: 4 });
+    // Boundary belongs to the next segment.
+    expect(previewSegmentAtTime(segments, 10)).toEqual({ index: 1, sourceTime: 5 });
+    expect(previewSegmentAtTime(segments, 14)).toEqual({ index: 1, sourceTime: 9 });
+    expect(previewSegmentAtTime(segments, 99)).toEqual({ index: 1, sourceTime: 15 });
+    expect(previewSegmentAtTime(segments, -5)).toEqual({ index: 0, sourceTime: 0 });
+    expect(previewSegmentAtTime([], 3)).toBeNull();
   });
 });

@@ -2940,7 +2940,6 @@ html[data-theme='dark'] body[data-ui='simple']::before {
 :root[data-ui='simple'] .clip-row,
 :root[data-ui='simple'] .trim-drawer,
 :root[data-ui='simple'] .easy-back-btn,
-:root[data-ui='simple'] .easy-meta-pill,
 :root[data-ui='simple'] .easy-total,
 :root[data-ui='simple'] .plan-badge,
 :root[data-ui='simple'] .progress-sheet,
@@ -2952,7 +2951,6 @@ body[data-ui='simple'] .surface,
 body[data-ui='simple'] .clip-row,
 body[data-ui='simple'] .trim-drawer,
 body[data-ui='simple'] .easy-back-btn,
-body[data-ui='simple'] .easy-meta-pill,
 body[data-ui='simple'] .easy-total,
 body[data-ui='simple'] .plan-badge,
 body[data-ui='simple'] .progress-sheet,
@@ -3942,62 +3940,6 @@ body[data-ui='simple'] .trim-reset-btn {
   color: var(--easy-label-2);
   padding: 0 1.3rem;
 }
-
-/* Merge screen */
-.easy-merge-summary { text-align: center; }
-.easy-merge-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 0.55rem;
-  margin: 0.6rem 0 1.1rem;
-}
-.easy-merge-chip {
-  position: relative;
-  width: 128px;
-  aspect-ratio: 16 / 10;
-  border-radius: 16px;
-  overflow: hidden;
-  display: block;
-  background: #1c1c1e;
-  border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-shadow);
-  color: #ffffff;
-}
-.easy-join { color: var(--orange); display: inline-flex; }
-.easy-join .sf { width: 26px; height: 26px; stroke-width: 2.4; }
-.easy-merge-meta {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.6rem;
-}
-.easy-meta-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.55rem 1rem;
-  border-radius: 999px;
-  color: var(--easy-label);
-  font-size: 17px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.easy-meta-pill .sf { width: 19px; height: 19px; }
-.easy-meta-pill.is-format-portrait {
-  background: var(--portrait-grad), var(--glass-bg);
-  border-color: rgba(175, 82, 222, 0.5);
-}
-.easy-meta-pill.is-format-landscape {
-  background: var(--landscape-grad), var(--glass-bg);
-  border-color: rgba(50, 173, 230, 0.5);
-}
-.easy-meta-pill.is-audio-only {
-  background: linear-gradient(135deg, rgba(255, 45, 85, 0.22), rgba(255, 149, 0, 0.22)), var(--glass-bg);
-  border-color: rgba(255, 45, 85, 0.5);
-}
-.easy-meta-pill.is-audio-only .sf { color: var(--pink, #ff2d55); }
 
 /* Video | Audio only: chosen at the end, on the Preview screen. */
 .easy-output {
@@ -4996,22 +4938,6 @@ body[data-ui='simple'] .clip-row.is-focused .easy-format-switch-ratio { display:
   color: var(--easy-label);
   white-space: nowrap;
 }
-.easy-preview-clip {
-  flex: 1;
-  min-width: 0;
-  text-align: right;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--easy-label-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Preview screen: sequence chips shrink so stage + Merge stay in reach. */
-body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-chip { width: 92px; }
-body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-strip { margin: 0.8rem 0 0.8rem; }
-
 @media (prefers-reduced-motion: reduce) {
   .format-card,
   .format-shape,
@@ -5448,3 +5374,242 @@ html[data-theme='dark'] .advanced-prompt-dont-ask input:focus-visible { outline-
   }
 }
 
+
+/* ==========================================================================
+   Preview: one clean page. Stage + seeker (start/end times) + one compact
+   switch row + circular back / Merge. No title, clip titles, summary
+   pills, plan text or notes sections — the stage absorbs all spare height
+   so the page never scrolls, mobile or desktop.
+   ========================================================================== */
+
+:root[data-ui='simple'][data-easy-screen='merge'],
+body[data-ui='simple'][data-easy-screen='merge'] {
+  overflow: hidden;
+  height: 100dvh;
+  overscroll-behavior: none;
+}
+/* Keep the topbar one slim row so the page below it is exactly one screen. */
+body[data-ui='simple'][data-easy-screen='merge'] .topbar-inner {
+  flex-wrap: nowrap;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+body[data-ui='simple'][data-easy-screen='merge'] .workspace {
+  height: calc(100dvh - 57px);
+  min-height: 0;
+  max-width: 980px;
+  grid-template-rows: minmax(0, 1fr);
+  padding:
+    10px
+    max(12px, env(safe-area-inset-right, 0px))
+    max(10px, env(safe-area-inset-bottom, 0px))
+    max(12px, env(safe-area-inset-left, 0px));
+}
+body[data-ui='simple'][data-easy-screen='merge'] .inspector-panel {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: clamp(10px, 2vw, 18px);
+}
+/* Informational-only blocks are gone from Preview. */
+body[data-ui='simple'][data-easy-screen='merge'] .plan-badge {
+  display: none !important;
+}
+
+body[data-ui='simple'][data-easy-screen='merge'] .easy-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 0;
+  gap: 6px;
+}
+.easy-preview-stage-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  container-type: size;
+}
+body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-stage.is-landscape,
+body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-stage.is-audio-only {
+  width: min(100cqw, calc(100cqh * 16 / 9), 760px);
+}
+body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-stage.is-portrait {
+  width: min(100cqw, calc(100cqh * 9 / 16), 420px);
+}
+
+/* Seeker: restart · current time · segmented scrub track · end time. */
+body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-bar {
+  width: min(760px, 100%);
+  margin: 0 auto;
+  gap: 0.55rem;
+}
+body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-restart {
+  width: 40px;
+  height: 40px;
+}
+.easy-preview-time {
+  min-width: 4.2ch;
+  text-align: center;
+  font-size: 14px;
+}
+.easy-preview-seeker {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+}
+.easy-preview-seeker .easy-preview-segments {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.easy-preview-seeker .easy-preview-seg {
+  height: 6px;
+  background: rgba(120, 120, 128, 0.32);
+}
+.easy-preview-seeker .easy-preview-seg-fill {
+  background: var(--blue, #007aff);
+}
+.easy-preview-seek {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.easy-preview-seek::-webkit-slider-runnable-track { background: transparent; height: 6px; }
+.easy-preview-seek::-moz-range-track { background: transparent; }
+.easy-preview-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+.easy-preview-seek::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+.easy-preview-seek:disabled { cursor: not-allowed; opacity: 0.45; }
+.easy-preview-seek:focus-visible,
+.easy-preview-restart:focus-visible,
+.easy-preview-switches button:focus-visible,
+body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-actions button:focus-visible {
+  outline: 3px solid var(--blue, #007aff);
+  outline-offset: 2px;
+}
+
+/* One compact switch row: shape glyphs · Video/Audio · 4K/1080.
+   Symbols and tiny labels only, no headings. */
+.easy-preview-switches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+}
+.easy-preview-switches .easy-format-switch-label { display: none; }
+.easy-preview-switches .easy-format-switch-ratio { display: inline; font-size: 13px; font-weight: 700; }
+.easy-preview-switches .easy-format-switch-btn,
+.easy-preview-switches .easy-output-btn,
+.easy-preview-switches .easy-quality-btn {
+  min-height: 40px;
+  padding: 0.35rem 0.75rem;
+  font-size: 14px;
+  gap: 0.4rem;
+}
+.easy-preview-switches .easy-output-btn .sf { width: 18px; height: 18px; }
+.easy-preview-switches .easy-quality-btn { flex-direction: row; align-items: baseline; }
+.easy-preview-switches .easy-quality-name { font-size: 14px; }
+.easy-preview-switches .easy-quality-size { font-size: 12px; }
+.easy-preview-switches .easy-quality { margin-top: 0; }
+/* Shape/quality are meaningless for audio: leave the row, no dead space. */
+.easy-preview-switches .easy-format-switch.is-dimmed { display: none; }
+.easy-preview-switches .easy-quality.is-reserved { display: none; }
+/* Active warnings only, as one tiny caption line. */
+body[data-ui='simple'][data-easy-screen='merge'] .easy-output-note,
+body[data-ui='simple'][data-easy-screen='merge'] .easy-quality-note {
+  font-size: 13px;
+  margin: 0;
+  text-align: center;
+}
+body[data-ui='simple'][data-easy-screen='merge'] .easy-output-note[hidden],
+body[data-ui='simple'][data-easy-screen='merge'] .easy-quality-note[hidden] {
+  display: none;
+}
+
+/* Back + Merge: in flow at the bottom of the one page (not sticky). */
+body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-actions {
+  position: static;
+  width: min(760px, 100%);
+  margin: 0 auto;
+}
+.mix-estimate {
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mix-estimate:empty { display: none; }
+body[data-ui='advanced'] .mix-estimate { display: none; }
+
+/* Busy / done / error: sheet floats over the stage, page still one screen.
+   Its own content scrolls internally only if chapters/subtitles need it. */
+body[data-ui='simple'][data-easy-screen='merge'] .progress-sheet.active {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  z-index: 25;
+  max-height: calc(100% - 120px);
+  overflow-y: auto;
+}
+body[data-ui='simple'][data-easy-screen='merge'] .progress-grid,
+body[data-ui='simple'][data-easy-screen='merge'] .wake-badge {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  body[data-ui='simple'][data-easy-screen='merge'] .brand-copy,
+  body[data-ui='simple'][data-easy-screen='merge'] #installAppBtn {
+    display: none;
+  }
+  .easy-preview-switches .easy-quality-size { display: none; }
+}
+/* Short viewports: compact chrome, stage absorbs the difference. */
+@media (max-height: 560px) {
+  body[data-ui='simple'][data-easy-screen='merge'] .inspector-panel { gap: 5px; padding: 8px 10px; }
+  .easy-preview-switches .easy-format-switch-btn,
+  .easy-preview-switches .easy-output-btn,
+  .easy-preview-switches .easy-quality-btn { min-height: 36px; }
+  .easy-preview-seeker { height: 36px; }
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-restart { width: 36px; height: 36px; }
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-back { width: 48px; height: 48px; }
+  body[data-ui='simple'][data-easy-screen='merge'] .btn-export { min-height: 54px; font-size: 19px; }
+  body[data-ui='simple'][data-easy-screen='merge'] .progress-sheet.active { bottom: 70px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .easy-preview-seek::-webkit-slider-thumb { transition: none !important; }
+}
