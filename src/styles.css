@@ -5691,3 +5691,167 @@ body[data-ui='simple'][data-easy-screen='merge'] .wake-badge {
 @media (prefers-reduced-motion: reduce) {
   .easy-preview-seek::-webkit-slider-thumb { transition: none !important; }
 }
+
+/* ==========================================================================
+   Mobile (Chrome Android) fit fixes.
+   Screenshot audit: status pills leaked into Easy (setStatusChip wiped
+   adv-only) and wrapped the topbar into 3 rows; the Preview workspace
+   assumed a 57px topbar, so Merge fell off-screen; switch groups wrapped.
+   Rules: one-row topbar, Preview is a flex column of exactly 100svh
+   (topbar + workspace share it, stage absorbs the rest), one switch row.
+   ========================================================================== */
+
+/* Easy topbar never wraps, any width: brand + Easy/Advanced + theme. */
+body[data-ui='simple'] .topbar-inner,
+body[data-ui='simple'] .topbar-controls,
+body[data-ui='simple'] .status-cluster {
+  flex-wrap: nowrap;
+}
+body[data-ui='simple'] .topbar-controls { min-width: 0; }
+
+/* Preview: total page is exactly one small-viewport height. svh is the
+   URL-bar-shown height on Chrome Android, so Merge can never be cut off
+   and the layout doesn't jump as the bar collapses. Flex column means
+   the topbar's real height is accounted, whatever it measures. */
+html[data-ui='simple'][data-easy-screen='merge'],
+body[data-ui='simple'][data-easy-screen='merge'] {
+  height: 100dvh;
+  height: 100svh;
+}
+body[data-ui='simple'][data-easy-screen='merge'] {
+  display: flex;
+  flex-direction: column;
+}
+body[data-ui='simple'][data-easy-screen='merge'] .topbar { flex: 0 0 auto; }
+body[data-ui='simple'][data-easy-screen='merge'] .workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  width: 100%;
+}
+
+@media (max-width: 640px) {
+  /* Diagnostics are pro-only and never worth a wrapped row on a phone,
+     in either mode. Theme toggle stays. */
+  .topbar .status-chip,
+  .topbar #logsBtn,
+  .topbar #installAppBtn,
+  .topbar .brand-sub {
+    display: none !important;
+  }
+  .topbar-inner {
+    flex-wrap: nowrap;
+    padding: 6px max(10px, env(safe-area-inset-right, 0px)) 6px max(10px, env(safe-area-inset-left, 0px));
+    gap: 8px;
+  }
+  .brand { gap: 6px; flex: 0 1 auto; }
+  .app-icon { width: 26px; height: 26px; }
+  .brand-copy h1 { font-size: 0.95rem; white-space: nowrap; }
+  .topbar-controls { flex-wrap: nowrap; gap: 6px; margin-left: auto; }
+  .status-cluster { flex-wrap: nowrap; gap: 0; }
+  body[data-ui='simple'] .ui-mode-switch .seg-btn,
+  .ui-mode-switch .seg-btn {
+    font-size: 13px;
+    padding: 5px 10px;
+    white-space: nowrap;
+  }
+  body[data-ui='simple'] .icon-circle-btn,
+  .icon-circle-btn { width: 36px; height: 36px; flex: 0 0 auto; }
+
+  /* Other Easy screens: account the real ~49px topbar, svh-stable. */
+  .easy-screen,
+  body[data-ui='simple'] .workspace {
+    min-height: calc(100svh - 49px);
+  }
+  .easy-screen {
+    padding: 14px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+  .format-cards { margin-top: 18px; gap: 12px; }
+  .format-card { min-height: min(52svh, 420px); padding: 18px 8px 16px; }
+
+  /* Preview: minimal card padding, stage nearly edge-to-edge. */
+  body[data-ui='simple'][data-easy-screen='merge'] .workspace {
+    min-height: 0;
+    padding: 6px max(6px, env(safe-area-inset-right, 0px))
+      max(6px, env(safe-area-inset-bottom, 0px))
+      max(6px, env(safe-area-inset-left, 0px));
+  }
+  body[data-ui='simple'][data-easy-screen='merge'] .inspector-panel {
+    padding: 8px;
+    gap: 6px;
+    border-radius: 20px;
+  }
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-preview { gap: 4px; }
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-stage.is-portrait {
+    width: min(100cqw, calc(100cqh * 9 / 16));
+  }
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-stage.is-landscape,
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-stage.is-audio-only {
+    width: min(100cqw, calc(100cqh * 16 / 9));
+  }
+
+  /* Seeker: compact, both times always visible. */
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-bar { gap: 6px; }
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-preview-restart {
+    width: 36px; height: 36px; flex: 0 0 auto;
+  }
+  .easy-preview-time { min-width: 3.8ch; font-size: 13px; flex: 0 0 auto; }
+  .easy-preview-seeker { height: 38px; }
+
+  /* Switches: ONE row. Shape ratios + Video/Audio icons + quality.
+     Worst case (all three groups) ≈ 301px, fits a 320px phone. */
+  .easy-preview-switches { flex-wrap: nowrap; gap: 4px; }
+  .easy-preview-switches .easy-format-switch,
+  .easy-preview-switches .easy-output-switch,
+  .easy-preview-switches .easy-quality-switch { flex: 0 0 auto; }
+  .easy-preview-switches .easy-format-switch-btn,
+  .easy-preview-switches .easy-output-btn,
+  .easy-preview-switches .easy-quality-btn {
+    min-height: 38px;
+    padding: 4px 6px;
+    font-size: 13px;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .easy-preview-switches .easy-format-switch-ratio { font-size: 12px; }
+  .easy-preview-switches .format-shape-mini-portrait { width: 10px; height: 17px; }
+  .easy-preview-switches .format-shape-mini-landscape { width: 19px; height: 11px; }
+  /* Video/Audio become icon-only (aria-labels already name them). */
+  .easy-preview-switches .easy-output-btn > span { display: none; }
+  .easy-preview-switches .easy-output-btn .sf { width: 18px; height: 18px; }
+  .easy-preview-switches .easy-quality-name { font-size: 13px; }
+
+  /* Merge row: fully visible, thumb-sized. */
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-actions { gap: 10px; }
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-back {
+    width: 52px; height: 52px; flex: 0 0 auto;
+  }
+  body[data-ui='simple'][data-easy-screen='merge'] .btn-export {
+    min-height: 60px;
+    font-size: 20px;
+  }
+}
+
+/* Short landscape phones: chrome compacts further, stage still absorbs. */
+@media (max-height: 500px) and (max-width: 900px) {
+  body[data-ui='simple'][data-easy-screen='merge'] .topbar-inner {
+    padding-top: 4px; padding-bottom: 4px;
+  }
+  body[data-ui='simple'][data-easy-screen='merge'] .inspector-panel {
+    padding: 6px 8px; gap: 4px;
+  }
+  .easy-preview-switches .easy-format-switch-btn,
+  .easy-preview-switches .easy-output-btn,
+  .easy-preview-switches .easy-quality-btn { min-height: 34px; }
+  .easy-preview-seeker { height: 34px; }
+  body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-back { width: 46px; height: 46px; }
+  body[data-ui='simple'][data-easy-screen='merge'] .btn-export { min-height: 50px; font-size: 18px; }
+}
+
+/* Focused editor gets the same URL-bar-stable height as Preview. */
+html[data-ui='simple'][data-easy-focus='1'],
+body[data-ui='simple'][data-easy-focus='1'],
+body[data-ui='simple'][data-easy-focus='1'] .workspace {
+  height: 100dvh;
+  height: 100svh;
+}
