@@ -281,6 +281,7 @@ import {
 } from './previewSequence';
 import { ICONS } from './ui/icons';
 import { initInstallPrompt } from './ui/installPrompt';
+import { initSilentOfflineUpdates } from './offline';
 import { initLogsModal } from './ui/logsModal';
 import { initTheme } from './ui/theme';
 import { acquireWakeLock, initWakeLock, releaseWakeLock } from './ui/wakeLock';
@@ -5341,6 +5342,10 @@ initTheme();
 initLogsModal();
 initWakeLock(() => isBusy);
 initInstallPrompt();
+// Offline support is silent and adaptive (see src/offline.ts): registration
+// timing is decided in the index.html boot script from connection/device
+// speed, and updates apply in the background. No notification, ever.
+initSilentOfflineUpdates();
 updateEnvironmentBadges((gpu) => {
   gpuCaps = gpu;
 });
