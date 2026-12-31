@@ -44,7 +44,8 @@ ClipJoin started from a clear workflow problem: **joining an Intro, a long 2-hou
 
 7. **Privacy-Safe Diagnostics & Error-Only Vercel Sync:**
    - Detailed client/worker logs cover probing, `export_plan_selected`, `packet_copy_clip_done` / `packet_copy_done`, `encode_clip_done` / `encode_done`, `export_finalize_done`, `batch_item_done`, `export_preflight_blocked`, fallbacks, and errors—viewable/exportable locally in the **Logs** modal (`src/ui/logsModal.ts`).
-   - File names are scrubbed (`redactForServer`), and **only `level === 'error'` entries** are uploaded to `/api/log` (enforced in both `src/telemetry.ts` and `api/log.ts`), avoiding log noise while capturing real failures with geo/IP/stack traces and optional Upstash Redis / Axiom / Webhook / GitHub Issue alerts.
+   - **Only `level === 'error'` entries** are uploaded to `/api/log` (enforced in both `src/telemetry.ts` and `api/log.ts`), and only in the privacy-tight shape built by `src/errorReport.ts`: the scrubbed error (name/message/stack/source), app version/build, screen + UI mode + output kind, coarse browser/OS class, and whitelisted numeric/enum context (codec, container, dimensions, counts; file size/duration bucketed). **Never collected:** file names/titles (scrubbed client- and server-side, incl. audio extensions, folder paths, file:// and query-string URLs, token-like strings), IP address, geo, referer, full user-agent, or session id — the server does not read IP/geo/referer headers at all and re-scrubs/re-whitelists every payload (defense in depth). Errors while offline queue in localStorage (cap 50, deduped by fingerprint with occurrence counts, exponential backoff) and flush on reconnect/startup, respecting the opt-out toggle and Global Privacy Control at flush time.
+   - **Reading errors:** with `GITHUB_TOKEN` set in Vercel, each distinct error opens/updates a deduplicated `auto-error` GitHub issue (max 15 open, max 25 occurrence comments each). Optional retention beyond that: `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` (keeps the latest 1000 error reports in `clipjoin:errors`; read via `GET /api/log?list=errors` with the `x-logs-token: $LOGS_ADMIN_TOKEN` header), `AXIOM_TOKEN`/`AXIOM_DATASET`, or `ERROR_WEBHOOK_URL`. All backends receive the same privacy-tight entry. No env vars are required for the endpoint itself to accept reports (they still land in Vercel runtime logs).
 
 ---
 
@@ -53,7 +54,7 @@ ClipJoin started from a clear workflow problem: **joining an Intro, a long 2-hou
 ```text
 ├── .github/workflows/ci.yml    # Typecheck (src/api/tests), Vitest, Vite build & npm audit on PRs and main
 ├── api/
-│   ├── log.ts                  # Vercel Node serverless endpoint (error-only telemetry, GitHub issues, webhook, Upstash/Axiom)
+│   ├── log.ts                  # Vercel Node serverless endpoint (privacy-tight error-only telemetry, GitHub issues, webhook, Upstash/Axiom)
 │   └── tsconfig.json           # Strict TypeScript config for api/
 ├── public/                     # icon.svg, robots.txt, sitemap.xml
 ├── src/
@@ -67,7 +68,7 @@ ClipJoin started from a clear workflow problem: **joining an Intro, a long 2-hou
 │   ├── session.ts              # Queue session serialization & trim/audio-gain restore clamping
 │   ├── storage.ts              # IndexedDB persistence for pinned slots & restored session entries
 │   ├── styles.css              # Light/Dark HIG tokens, trim timeline, gain slider & responsive mobile layout
-│   ├── telemetry.ts            # Local ring buffer (250 entries), filename redaction & error-only /api/log sync
+│   ├── telemetry.ts            # Local ring buffer (250 entries), privacy-tight error reports + offline queue
 │   ├── thumbnail.ts            # Full-res rotated frame extraction (Save JPG / Save PNG via CanvasSink)
 │   ├── trimRanges.ts           # Multi-part TrimRange clamping, normalization, expansion & suggestions
 │   ├── types.ts                # Shared TypeScript types across UI, engine, and Web Worker
@@ -133,7 +134,7 @@ flowchart LR
   Target -->|"Fallback (Safari/Firefox/Mobile)"| Mem["BufferTarget -> Blob Download"]
   Worker -->|"progress / telemetry / done"| UI
   UI -->|"All levels (info/warn/error)"| Modal["Local Logs Modal (src/telemetry.ts)"]
-  UI -->|"level === 'error' only (redacted)"| API["api/log.ts (Vercel / Upstash / Axiom / GitHub)"]
+  UI -->|"level === 'error' only (privacy-tight report, offline-queued)"| API["api/log.ts (Vercel / Upstash / Axiom / GitHub)"]
 ```
 
 ---
@@ -174,7 +175,7 @@ flowchart LR
 - **[src/trimRanges.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/trimRanges.ts)**, **[src/engine/keyframes.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/engine/keyframes.ts)**, **[src/thumbnail.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/thumbnail.ts)**: Multi-part trim normalization/expansion (`id#k`), background keyframe-start lookup, and rotated JPG/PNG frame export.
 - **[src/profiles.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/profiles.ts)**, **[src/batch.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/batch.ts)**, **[src/chapters.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/chapters.ts)**, **[src/session.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/session.ts)**, **[src/storage.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/storage.ts)**: Named profiles/templates, multi-file batch mixing, YouTube chapter formatting, and IndexedDB persistence for pinned slots + restorable queues (including trims and audio gain/mute).
 - **[src/gpu.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/gpu.ts)** & **[src/worker.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/worker.ts)**: GPU hardware capability detection and off-thread worker execution + telemetry forwarding.
-- **[src/telemetry.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/telemetry.ts)** & **[api/log.ts](file:///c:/Users/PC/Downloads/git/video-mixing/api/log.ts)**: Local ring-buffer diagnostics (all levels, shown in **Logs** modal) with automatic filename redaction and **error-only (`level === 'error'`)** syncing to `/api/log` (Vercel logs, optional Upstash Redis, Axiom, webhook, and deduplicated GitHub Issues).
+- **[src/telemetry.ts](file:///c:/Users/PC/Downloads/git/video-mixing/src/telemetry.ts)** & **[api/log.ts](file:///c:/Users/PC/Downloads/git/video-mixing/api/log.ts)**: Local ring-buffer diagnostics (all levels, shown in **Logs** modal) with **error-only (`level === 'error'`)** syncing of privacy-tight reports (`src/errorReport.ts`: error + app version + coarse browser class + whitelisted context; no file names, IP, geo, UA, or session id) to `/api/log`, queued offline and flushed on reconnect (Vercel logs, optional Upstash Redis, Axiom, webhook, and deduplicated GitHub Issues).
 
 ---
 

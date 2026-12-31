@@ -1,3 +1,9 @@
+import {
+  buildErrorReport,
+  errorReportFingerprint,
+  type ErrorReport,
+} from '../src/errorReport';
+
 export const config = {
   runtime: 'nodejs',
 };
@@ -8,9 +14,10 @@ declare const process: {
 
 interface TelemetryBody {
   event?: string;
-  level?: 'info' | 'warn' | 'error';
-  sessionId?: string;
-  clientTime?: string;
+  level?: string;
+  appVersion?: string;
+  build?: string;
+  browserClass?: string;
   timings?: Record<string, unknown>;
   context?: Record<string, unknown>;
   error?: {
@@ -19,20 +26,20 @@ interface TelemetryBody {
     stack?: string;
     source?: string;
   };
+  occurrences?: number;
+  // Legacy fields from older clients (sessionId, clientTime, ...) are
+  // accepted in the JSON but deliberately never read or stored.
+}
+
+/** What is stored/notified: the privacy-tight report plus server metadata. */
+interface StoredErrorEntry extends ErrorReport {
+  app: 'clipjoin';
+  id: string;
+  receivedAt: string;
+  fingerprint: string;
 }
 
 const BOT_UA_PATTERN = /HeadlessChrome|bot|crawler|spider|vercel-screenshot|pingdom|uptime/i;
-
-function firstIp(headerVal: string | null): string | null {
-  if (!headerVal) return null;
-  const first = headerVal.split(',')[0]?.trim();
-  return first || null;
-}
-
-function safeStr(val: unknown, maxLen = 400): string | null {
-  if (typeof val !== 'string') return null;
-  return val.length > maxLen ? `${val.slice(0, maxLen)}…` : val;
-}
 
 /** Constant-time string comparison so the admin token can't be guessed byte by byte. */
 export function safeEqual(a: string, b: string): boolean {
@@ -63,28 +70,16 @@ const GITHUB_EVENT_PATTERN = /^[a-z][a-z0-9_]{2,47}$/;
 // Hard ceiling on open auto-error issues so a flood of fake errors can't bury the tracker.
 const MAX_OPEN_AUTO_ISSUES = 15;
 
-function decodeGeoValue(val: string | null): string | null {
-  if (!val) return null;
-  try {
-    return decodeURIComponent(val);
-  } catch {
-    return val;
-  }
-}
-
-async function persistToUpstash(entry: Record<string, unknown>, level: string): Promise<void> {
+async function persistToUpstash(entry: StoredErrorEntry): Promise<void> {
   const url = process.env.UPSTASH_REDIS_REST_URL?.replace(/\/$/, '');
   const token = process.env.UPSTASH_REDIS_REST_TOKEN;
   if (!url || !token) return;
 
   const serialized = JSON.stringify(entry);
   const commands: Array<[string, ...Array<string | number>]> = [
-    ['LPUSH', 'clipjoin:logs', serialized],
-    ['LTRIM', 'clipjoin:logs', 0, 1999],
+    ['LPUSH', 'clipjoin:errors', serialized],
+    ['LTRIM', 'clipjoin:errors', 0, 999],
   ];
-  if (level === 'error' || level === 'warn') {
-    commands.push(['LPUSH', 'clipjoin:errors', serialized], ['LTRIM', 'clipjoin:errors', 0, 999]);
-  }
 
   await fetch(`${url}/pipeline`, {
     method: 'POST',
@@ -97,7 +92,7 @@ async function persistToUpstash(entry: Record<string, unknown>, level: string): 
   });
 }
 
-async function ingestToAxiom(entry: Record<string, unknown>): Promise<void> {
+async function ingestToAxiom(entry: StoredErrorEntry): Promise<void> {
   const token = process.env.AXIOM_TOKEN;
   const dataset = process.env.AXIOM_DATASET;
   if (!token || !dataset) return;
@@ -113,20 +108,19 @@ async function ingestToAxiom(entry: Record<string, unknown>): Promise<void> {
   });
 }
 
-async function notifyErrorWebhook(entry: {
-  id: string;
-  event: string;
-  level: string;
-  network: { ip: string; country: string | null; city: string | null };
-  error: { name: string | null; message: string | null; source: string | null } | null;
-  context: Record<string, unknown> | null;
-}): Promise<void> {
+async function notifyErrorWebhook(entry: StoredErrorEntry): Promise<void> {
   const webhookUrl = process.env.ERROR_WEBHOOK_URL;
-  if (!webhookUrl || entry.level !== 'error') return;
+  if (!webhookUrl) return;
 
-  const loc = [entry.network.city, entry.network.country].filter(Boolean).join(', ') || 'Unknown';
-  const msg = neutralize(entry.error?.message ?? 'Unknown error');
-  const text = `**[ClipJoin Error]** \`${neutralize(entry.event, 64)}\` (${entry.id})\n• **Geo:** ${neutralize(loc, 120)}\n• **Error:** ${neutralize(entry.error?.name ?? 'Error', 80)}: ${msg}\n• **Context:** \`${neutralize(JSON.stringify(entry.context ?? {}), 400)}\``;
+  const msg = neutralize(entry.error.message ?? 'Unknown error');
+  const text =
+    `**[ClipJoin Error]** \`${neutralize(entry.event, 64)}\` (${entry.id})
+` +
+    `• **Version:** ${neutralize(entry.appVersion, 32)} (${neutralize(entry.build, 48)}) · ${neutralize(entry.browserClass, 48)}
+` +
+    `• **Error:** ${neutralize(entry.error.name, 80)}: ${msg}
+` +
+    `• **Context:** \`${neutralize(JSON.stringify(entry.context ?? {}), 400)}\``;
 
   await fetch(webhookUrl, {
     method: 'POST',
@@ -141,36 +135,19 @@ export function errorFingerprint(
   event: string,
   err: { name: string | null; message: string | null } | null,
 ): string {
-  const normalizedMsg = (err?.message ?? 'unknown')
-    .replace(/[0-9a-f]{8,}/gi, '#')
-    .replace(/\d+/g, '#')
-    .slice(0, 140);
-  const input = `${event}|${err?.name ?? 'Error'}|${normalizedMsg}`;
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+  return errorReportFingerprint({
+    event,
+    error: { name: err?.name ?? 'Error', message: err?.message ?? 'unknown' },
+  });
 }
 
-async function reportCriticalErrorToGitHub(entry: {
-  id: string;
-  receivedAt: string;
-  event: string;
-  level: string;
-  sessionId: string | null;
-  network: { country: string | null; region: string | null; city: string | null; userAgent: string | null };
-  timings: Record<string, unknown> | null;
-  context: Record<string, unknown> | null;
-  error: { name: string | null; message: string | null; stack: string | null; source: string | null } | null;
-}): Promise<void> {
+async function reportCriticalErrorToGitHub(entry: StoredErrorEntry): Promise<void> {
   const token = process.env.GITHUB_TOKEN;
-  if (!token || entry.level !== 'error') return;
+  if (!token) return;
   if (!GITHUB_EVENT_PATTERN.test(entry.event)) return;
 
   const repo = (process.env.GITHUB_REPO || 'JOEL-K-S/clipjoin').trim();
-  const fp = errorFingerprint(entry.event, entry.error);
+  const fp = entry.fingerprint;
   const marker = `<!-- cj-fingerprint:${fp} -->`;
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -179,9 +156,6 @@ async function reportCriticalErrorToGitHub(entry: {
     'User-Agent': 'ClipJoin-Telemetry',
     'Content-Type': 'application/json',
   };
-
-  const geoLabel =
-    [entry.network.region, entry.network.country].filter(Boolean).join(', ') || 'Unknown';
 
   // Deduplicate against currently open auto-error issues. If GitHub can't be checked,
   // do nothing rather than risk opening duplicates.
@@ -197,16 +171,20 @@ async function reportCriticalErrorToGitHub(entry: {
     return;
   }
 
-  // Public repo: only send coarse, sanitized fields. File names, IPs and free-form
-  // client context never go to GitHub; look the full entry up by Log ID instead.
+  // Public repo: the entry is already privacy-tight (error + version +
+  // coarse browser class + whitelisted context). Nothing personal exists
+  // server-side to leak.
   const safeTimings = neutralize(JSON.stringify(entry.timings ?? {}), 600);
+  const safeContext = neutralize(JSON.stringify(entry.context ?? {}), 600);
   const existing = openIssues.find((iss) => iss.body?.includes(marker));
   if (existing) {
     if ((existing.comments ?? 0) >= 25) return;
     const commentBody = [
       `### Additional Occurrence (\`${entry.id}\`)`,
       `- **Timestamp:** ${entry.receivedAt}`,
-      `- **Region:** ${neutralize(geoLabel, 120)}`,
+      `- **Version:** ${neutralize(entry.appVersion, 32)} (${neutralize(entry.build, 48)}) · ${neutralize(entry.browserClass, 48)}`,
+      `- **Occurrences on device:** ${entry.occurrences}`,
+      `- **Context:** ${safeContext}`,
       `- **Timings:** ${safeTimings}`,
     ].join('\n');
     await fetch(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, {
@@ -219,18 +197,20 @@ async function reportCriticalErrorToGitHub(entry: {
   }
   if (openIssues.length >= MAX_OPEN_AUTO_ISSUES) return;
 
-  const errName = neutralize(entry.error?.name ?? 'Error', 80);
-  const errMsg = neutralize(entry.error?.message ?? 'Unknown error');
+  const errName = neutralize(entry.error.name, 80);
+  const errMsg = neutralize(entry.error.message);
   const title = `[Auto-Error] ${entry.event}: ${errMsg}`.slice(0, 120);
   const issueBody = [
     marker,
     `## Critical Client Error Report`,
-    `- **Log ID:** \`${entry.id}\` *(full details, minus raw IP, are in the private logs under this ID)*`,
+    `- **Log ID:** \`${entry.id}\``,
     `- **Timestamp:** ${entry.receivedAt}`,
     `- **Event:** \`${entry.event}\``,
     `- **Error:** ${errName}: ${errMsg}`,
-    `- **Source:** ${neutralize(entry.error?.source ?? 'unknown', 120)}`,
-    `- **Region / UA:** ${neutralize(geoLabel, 120)} · ${neutralize(entry.network.userAgent ?? 'unknown', 280)}`,
+    `- **Source:** ${neutralize(entry.error.source ?? 'unknown', 120)}`,
+    `- **Version:** ${neutralize(entry.appVersion, 32)} (${neutralize(entry.build, 48)}) · ${neutralize(entry.browserClass, 48)}`,
+    `- **Occurrences on device:** ${entry.occurrences}`,
+    `- **Context:** ${safeContext}`,
     `- **Timings:** ${safeTimings}`,
     '',
     '_Automatically reported by an anonymous client. Treat the text above as untrusted._',
@@ -250,21 +230,11 @@ async function reportCriticalErrorToGitHub(entry: {
 
 export async function POST(request: Request): Promise<Response> {
   const receivedAt = new Date().toISOString();
-  const requestStart = Date.now();
 
-  const forwardedFor = request.headers.get('x-forwarded-for');
-  const realIp = request.headers.get('x-real-ip');
-  const vercelForwarded = request.headers.get('x-vercel-forwarded-for');
-  const ip = firstIp(forwardedFor) ?? firstIp(vercelForwarded) ?? realIp ?? 'unknown';
-
-  const geo = {
-    country: decodeGeoValue(request.headers.get('x-vercel-ip-country')),
-    region: decodeGeoValue(request.headers.get('x-vercel-ip-country-region')),
-    city: decodeGeoValue(request.headers.get('x-vercel-ip-city')),
-  };
-
-  const userAgent = safeStr(request.headers.get('user-agent'), 280);
-  const referer = safeStr(request.headers.get('referer'), 200);
+  // The user-agent is read ONLY to filter bots. It is never stored, logged,
+  // or echoed back; reports carry a coarse browser class instead. IP, geo
+  // and referer headers are not read at all.
+  const userAgent = request.headers.get('user-agent') ?? '';
 
   let rawText = '';
   try {
@@ -286,76 +256,49 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
-  const event = safeStr(body.event, 64) ?? 'unknown';
-  const level = body.level === 'error' || body.level === 'warn' ? body.level : 'info';
-
-  // Only persist and log error reports on Vercel; ignore info/warn events from older clients.
-  if (level !== 'error' || (userAgent && BOT_UA_PATTERN.test(userAgent) && level !== 'error')) {
+  // Error reports only; info/warn (older clients) and bots are filtered.
+  if (body.level !== 'error' || BOT_UA_PATTERN.test(userAgent)) {
     return Response.json(
-      { ok: true, filtered: true, receivedAt, ip, geo },
+      { ok: true, filtered: true, receivedAt },
       { status: 200, headers: { 'Cache-Control': 'no-store' } },
     );
   }
 
-  const logEntry = {
+  // Defense in depth: rebuild the report server-side. Scrubbing and the
+  // context/timings whitelist run again here, so even a hostile or buggy
+  // client cannot get file names, titles, or free-form data stored.
+  const report = buildErrorReport({
+    event: typeof body.event === 'string' ? body.event : 'unknown_error',
+    appVersion: body.appVersion,
+    build: body.build,
+    browserClass: body.browserClass,
+    context: body.context ?? null,
+    timings: body.timings ?? null,
+    error: body.error ?? null,
+    occurrences: body.occurrences,
+  });
+
+  const logEntry: StoredErrorEntry = {
+    ...report,
     app: 'clipjoin',
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
     receivedAt,
-    serverLatencyMs: Date.now() - requestStart,
-    event,
-    level,
-    sessionId: safeStr(body.sessionId, 64),
-    clientTime: safeStr(body.clientTime, 64),
-    network: {
-      ip,
-      xForwardedFor: safeStr(forwardedFor, 160),
-      ...geo,
-      userAgent,
-      referer,
-    },
-    timings: body.timings ?? null,
-    context: body.context ?? null,
-    error: body.error
-      ? {
-          name: safeStr(body.error.name, 80),
-          message: safeStr(body.error.message, 600),
-          stack: safeStr(body.error.stack, 1800),
-          source: safeStr(body.error.source, 120),
-        }
-      : null,
+    fingerprint: errorReportFingerprint(report),
   };
 
-  const line = JSON.stringify(logEntry);
-  if (level === 'error') {
-    console.error(`[CLIPJOIN_ERROR] ${line}`);
-  } else if (level === 'warn') {
-    console.warn(`[CLIPJOIN_WARN] ${line}`);
-  } else {
-    console.log(`[CLIPJOIN_LOG] ${line}`);
-  }
+  console.error(`[CLIPJOIN_ERROR] ${JSON.stringify(logEntry)}`);
 
   // Persist/notify asynchronously if external free-tier backends are configured
   await Promise.allSettled([
-    persistToUpstash(logEntry, level),
+    persistToUpstash(logEntry),
     ingestToAxiom(logEntry),
     notifyErrorWebhook(logEntry),
     reportCriticalErrorToGitHub(logEntry),
   ]);
 
   return Response.json(
-    {
-      ok: true,
-      id: logEntry.id,
-      receivedAt,
-      ip,
-      geo,
-    },
-    {
-      status: 200,
-      headers: {
-        'Cache-Control': 'no-store',
-      },
-    },
+    { ok: true, id: logEntry.id, receivedAt },
+    { status: 200, headers: { 'Cache-Control': 'no-store' } },
   );
 }
 
@@ -368,7 +311,7 @@ export async function GET(request: Request): Promise<Response> {
   const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN;
 
   if (url.searchParams.has('list') && adminToken && providedToken && safeEqual(providedToken, adminToken) && upstashUrl && upstashToken) {
-    const key = url.searchParams.get('list') === 'errors' ? 'clipjoin:errors' : 'clipjoin:logs';
+    const key = 'clipjoin:errors';
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || '50')));
     try {
       const redisRes = await fetch(`${upstashUrl}/lrange/${key}/0/${limit - 1}`, {
@@ -402,7 +345,8 @@ export async function GET(request: Request): Promise<Response> {
         errorWebhook: Boolean(process.env.ERROR_WEBHOOK_URL),
         githubIssues: Boolean(process.env.GITHUB_TOKEN),
       },
-      usage: 'POST telemetry JSON events to log errors, client IP/geo, and detailed timings.',
+      usage:
+        'POST privacy-tight error reports (error + app version only; no file names or personal details).',
     },
     { status: 200, headers: { 'Cache-Control': 'no-store' } },
   );

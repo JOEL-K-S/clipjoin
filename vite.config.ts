@@ -1,7 +1,18 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
+  version?: string;
+};
+const commit = (process.env.VERCEL_GIT_COMMIT_SHA ?? '').slice(0, 7);
+const buildId = `${new Date().toISOString().slice(0, 10)}${commit ? `-${commit}` : ''}`;
+
 export default defineConfig({
+  define: {
+    __CLIPJOIN_VERSION__: JSON.stringify(pkg.version ?? 'unknown'),
+    __CLIPJOIN_BUILD__: JSON.stringify(buildId),
+  },
   worker: {
     format: 'es',
   },

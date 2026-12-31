@@ -255,7 +255,7 @@
             <span class="status-dot"></span>
             <span class="status-text">Online</span>
           </span>
-          <button id="logsBtn" class="chip-btn chip-neutral adv-only" type="button" title="View diagnostics, timings, IP & error logs">
+          <button id="logsBtn" class="chip-btn chip-neutral adv-only" type="button" title="View diagnostics, timings & error logs">
             <span>Logs</span>
             <span id="logsErrCount" class="logs-err-pill" style="display: none;">0</span>
           </button>
@@ -706,7 +706,7 @@
       </article>
       <article class="info-card">
         <h2>100% Offline, Zero Upload Privacy</h2>
-        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active. To fix bugs, ClipJoin sends error reports (errors, codec details and approximate location from your IP address), never your videos or file names. You can turn this off in Logs.</p>
+        <p>Your videos never leave your device. Install ClipJoin as an offline desktop PWA and merge multi-GB files directly to disk with Screen Wake Lock active. To fix bugs, ClipJoin sends error reports containing only the error and app version — never your videos, file names, or personal details. You can turn this off in Logs (Advanced).</p>
       </article>
       <article class="info-card">
         <h2>Preview-Free Trimming &amp; Encoding</h2>
@@ -723,8 +723,9 @@
           <p class="caption" id="logsMetaLine">Session active · Local buffer ready</p>
           <label class="check-row diag-toggle" for="sendDiagnosticsInput">
             <input id="sendDiagnosticsInput" type="checkbox" />
-            <span>Send error logs to help fix bugs (errors, codecs; never videos or file names)</span>
+            <span>Send error logs to help fix bugs</span>
           </label>
+          <p class="caption">Error reports contain only the error and app version — never file names or personal details. Errors that happen offline are queued on this device and sent when you reconnect.</p>
         </div>
         <div class="logs-actions">
           <button id="copyLogsBtn" class="btn-secondary btn-compact" type="button">Copy JSON</button>

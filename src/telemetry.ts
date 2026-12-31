@@ -1,12 +1,17 @@
-export type LogLevel = 'info' | 'warn' | 'error';
+import {
+  buildErrorReport,
+  coarseBrowserClass,
+  enqueueErrorReport,
+  errorReportFingerprint,
+  isQueueItemDue,
+  nextRetryDelayMs,
+  scrubErrorText,
+  sendOutcome,
+  type ErrorReport,
+  type QueuedErrorReport,
+} from './errorReport';
 
-export interface TelemetryNetworkInfo {
-  ip: string;
-  country: string | null;
-  region: string | null;
-  city: string | null;
-  receivedAt: string;
-}
+export type LogLevel = 'info' | 'warn' | 'error';
 
 export interface DiagnosticEntry {
   id: string;
@@ -35,7 +40,6 @@ type Listener = () => void;
 // device), but anything sent to /api/log is scrubbed of them first.
 const sensitiveNames = new Set<string>();
 const NAME_KEYS = /^(fileName|clipName|referenceName|refClipName|suggestedFileName)$/i;
-const FILE_LIKE = /[^\s/\\'"`:()<>]+\.(mp4|m4v|mov|mkv|webm|avi|mts|m2ts|3gp|flv|wmv)\b/gi;
 
 export function registerSensitiveName(fileName: string): void {
   if (!fileName) return;
@@ -45,12 +49,7 @@ export function registerSensitiveName(fileName: string): void {
 }
 
 function redactString(value: string): string {
-  let out = value;
-  const names = Array.from(sensitiveNames).sort((a, b) => b.length - a.length);
-  for (const name of names) {
-    if (out.includes(name)) out = out.split(name).join('<file>');
-  }
-  return out.replace(FILE_LIKE, '<file>');
+  return scrubErrorText(value, sensitiveNames);
 }
 
 export function redactForServer<T>(value: T): T {
@@ -68,7 +67,6 @@ export function redactForServer<T>(value: T): T {
 }
 const listeners = new Set<Listener>();
 let logs: DiagnosticEntry[] = loadStoredLogs();
-let networkInfo: TelemetryNetworkInfo | null = null;
 let globalErrorsBound = false;
 
 function loadStoredLogs(): DiagnosticEntry[] {
@@ -107,10 +105,6 @@ export function getErrorCount(): number {
   return logs.filter((entry) => entry.level === 'error').length;
 }
 
-export function getNetworkInfo(): TelemetryNetworkInfo | null {
-  return networkInfo;
-}
-
 export function getSessionId(): string {
   return SESSION_ID;
 }
@@ -118,6 +112,7 @@ export function getSessionId(): string {
 export function clearLogs(): void {
   logs = [];
   saveStoredLogs();
+  clearErrorQueue();
   notify();
 }
 
@@ -126,8 +121,6 @@ export function exportLogsJson(): string {
     {
       exportedAt: new Date().toISOString(),
       sessionId: SESSION_ID,
-      network: networkInfo,
-      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
       entries: logs,
     },
     null,
@@ -181,6 +174,169 @@ export function setServerDiagnosticsEnabled(on: boolean): void {
   } catch {
     // not remembered across visits
   }
+  if (!on) {
+    // Turning reporting off also forgets anything queued while offline.
+    clearErrorQueue();
+    notify();
+  } else {
+    void flushErrorQueue();
+  }
+}
+
+/* ---- Privacy-tight error reports (see src/errorReport.ts) ---- */
+
+// Injected by Vite (vite.config.ts): package version + build date/commit.
+function appVersion(): string {
+  return typeof __CLIPJOIN_VERSION__ === 'string' ? __CLIPJOIN_VERSION__ : 'dev';
+}
+function buildId(): string {
+  return typeof __CLIPJOIN_BUILD__ === 'string' ? __CLIPJOIN_BUILD__ : 'dev';
+}
+
+/** Screen/mode context, supplied by main.ts so telemetry stays decoupled. */
+let reportContextProvider: (() => Record<string, unknown>) | null = null;
+export function setErrorReportContextProvider(
+  provider: () => Record<string, unknown>,
+): void {
+  reportContextProvider = provider;
+}
+
+function buildReportForEntry(entry: DiagnosticEntry): ErrorReport {
+  let uiContext: Record<string, unknown> = {};
+  try {
+    uiContext = reportContextProvider?.() ?? {};
+  } catch {
+    uiContext = {};
+  }
+  return buildErrorReport(
+    {
+      event: entry.event,
+      appVersion: appVersion(),
+      build: buildId(),
+      browserClass: coarseBrowserClass(
+        typeof navigator !== 'undefined' ? navigator.userAgent : null,
+      ),
+      // UI context first: explicit event context wins on shared keys.
+      context: { ...uiContext, ...(entry.context ?? {}) },
+      timings: entry.timings ?? null,
+      error: entry.error ?? null,
+    },
+    sensitiveNames,
+  );
+}
+
+/* ---- Offline queue: errors wait on-device until a connection returns ---- */
+
+const QUEUE_KEY = 'cj-error-queue-v1';
+let errorQueue: QueuedErrorReport[] = loadErrorQueue();
+let flushing = false;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function loadErrorQueue(): QueuedErrorReport[] {
+  try {
+    const raw = localStorage.getItem(QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is QueuedErrorReport =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as QueuedErrorReport).fingerprint === 'string' &&
+        Boolean((item as QueuedErrorReport).report),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveErrorQueue(): void {
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(errorQueue));
+  } catch {
+    // Storage full/unavailable: queued reports are best-effort.
+  }
+}
+
+function clearErrorQueue(): void {
+  errorQueue = [];
+  saveErrorQueue();
+}
+
+export function getQueuedErrorCount(): number {
+  return errorQueue.length;
+}
+
+function scheduleFlush(delayMs: number): void {
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    void flushErrorQueue();
+  }, delayMs);
+}
+
+/**
+ * Send queued error reports, oldest first, a few at a time. Respects the
+ * opt-out/GPC switch at flush time; failures back off exponentially.
+ * Returns the fingerprints that were delivered.
+ */
+export async function flushErrorQueue(): Promise<Set<string>> {
+  const sent = new Set<string>();
+  if (flushing || errorQueue.length === 0) return sent;
+  if (!isServerDiagnosticsEnabled()) return sent;
+  if (typeof navigator !== 'undefined' && (navigator.webdriver || !navigator.onLine)) {
+    return sent;
+  }
+  flushing = true;
+  try {
+    let attempted = 0;
+    for (const item of [...errorQueue]) {
+      if (attempted >= 10) break;
+      if (!isQueueItemDue(item, Date.now())) continue;
+      if (!isServerDiagnosticsEnabled()) break;
+      attempted += 1;
+      let status: number | null = null;
+      try {
+        const res = await fetch('/api/log', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify(item.report),
+        });
+        status = res.status;
+      } catch {
+        status = null; // network failure: retry later
+      }
+      const outcome = sendOutcome(status);
+      if (outcome === 'sent') {
+        sent.add(item.fingerprint);
+        errorQueue = errorQueue.filter((q) => q.fingerprint !== item.fingerprint);
+      } else if (outcome === 'drop') {
+        errorQueue = errorQueue.filter((q) => q.fingerprint !== item.fingerprint);
+      } else {
+        errorQueue = errorQueue.map((q) =>
+          q.fingerprint === item.fingerprint
+            ? {
+                ...q,
+                attempts: q.attempts + 1,
+                nextAttemptAt: Date.now() + nextRetryDelayMs(q.attempts),
+              }
+            : q,
+        );
+        break; // connection is likely down; don't hammer it
+      }
+      saveErrorQueue();
+    }
+  } finally {
+    flushing = false;
+    saveErrorQueue();
+    if (errorQueue.length > 0 && isServerDiagnosticsEnabled()) {
+      const nextDue = Math.min(...errorQueue.map((q) => q.nextAttemptAt));
+      scheduleFlush(Math.max(1000, nextDue - Date.now()));
+    }
+    notify();
+  }
+  return sent;
 }
 
 export async function logEvent(params: {
@@ -208,55 +364,23 @@ export async function logEvent(params: {
   notify();
 
   const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
-  if (
-    entry.level !== 'error' ||
-    params.skipServer ||
-    !isServerDiagnosticsEnabled() ||
-    isAutomated ||
-    (typeof navigator !== 'undefined' && !navigator.onLine)
-  ) {
+  if (entry.level !== 'error' || params.skipServer || isAutomated) {
     return;
   }
+  // Opted out (toggle or Global Privacy Control): don't even queue.
+  if (!isServerDiagnosticsEnabled()) return;
 
-  try {
-    const res = await fetch('/api/log', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      keepalive: true,
-      body: JSON.stringify(
-        redactForServer({
-          event: entry.event,
-          level: entry.level,
-          sessionId: entry.sessionId,
-          clientTime: entry.clientTime,
-          timings: entry.timings,
-          context: entry.context,
-          error: entry.error,
-        }),
-      ),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        ok?: boolean;
-        ip?: string;
-        receivedAt?: string;
-        geo?: { country?: string | null; region?: string | null; city?: string | null };
-      };
-      if (data.ip) {
-        networkInfo = {
-          ip: data.ip,
-          country: data.geo?.country ?? null,
-          region: data.geo?.region ?? null,
-          city: data.geo?.city ?? null,
-          receivedAt: data.receivedAt ?? new Date().toISOString(),
-        };
-      }
-      entry.syncedToServer = true;
-      saveStoredLogs();
-      notify();
-    }
-  } catch {
-    // Silent failure when running locally without /api/log or when offline
+  // Queue first (works offline), then try to flush immediately. Only the
+  // privacy-tight report shape is queued/sent — never the raw entry.
+  const report = buildReportForEntry(entry);
+  errorQueue = enqueueErrorReport(errorQueue, report, Date.now());
+  saveErrorQueue();
+  notify();
+  const sent = await flushErrorQueue();
+  if (sent.has(errorReportFingerprint(report))) {
+    entry.syncedToServer = true;
+    saveStoredLogs();
+    notify();
   }
 }
 
@@ -288,4 +412,11 @@ export function initGlobalErrorHandlers(): void {
   window.addEventListener('unhandledrejection', (ev) => {
     void logError('unhandled_rejection', ev.reason ?? 'Unhandled Promise rejection', 'promise');
   });
+
+  // Errors queued while offline go out when a connection returns, and any
+  // queue left from a previous visit flushes shortly after startup.
+  window.addEventListener('online', () => {
+    void flushErrorQueue();
+  });
+  scheduleFlush(3000);
 }
