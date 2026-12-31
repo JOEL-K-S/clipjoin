@@ -5972,3 +5972,128 @@ body[data-ui='simple'][data-easy-focus='1'] .workspace {
   height: 100dvh;
   height: 100svh;
 }
+
+/* ---------- Reorder discoverability: hint, grip drag, arrow pill ---------- */
+
+/* Teaching hints collapse smoothly instead of vanishing (no layout jump). */
+.easy-edit-hint {
+  box-sizing: border-box;
+  overflow: hidden;
+  transition: height 0.26s ease, opacity 0.22s ease, margin-bottom 0.26s ease;
+}
+.easy-edit-hint.is-collapsing { pointer-events: none; }
+
+/*
+ * Grip handle: a dedicated, visible drag target in both modes (it used to
+ * be hidden in Easy and on mobile). touch-action:none so a touch drag
+ * reorders instead of scrolling the page.
+ */
+.row-leading {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  min-height: 44px;
+  padding: 0.3rem 0.45rem;
+  border-radius: 999px;
+  background: var(--surface-grouped);
+  border: 1px solid var(--border);
+  cursor: grab;
+}
+.row-leading:active { cursor: grabbing; }
+.row-leading:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+.row-leading .sf { display: block; width: 18px; height: 18px; flex: none; }
+
+/* Easy: glass pill over the thumbnail corner, grip + order number. */
+:root[data-ui='simple'] .row-leading,
+body[data-ui='simple'] .row-leading {
+  top: 10px;
+  left: 10px;
+  gap: 0.3rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.25rem;
+  background: rgba(28, 28, 30, 0.66);
+  -webkit-backdrop-filter: blur(12px) saturate(180%);
+  backdrop-filter: blur(12px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+:root[data-ui='simple'] .row-leading .sf,
+body[data-ui='simple'] .row-leading .sf { display: block; color: #ffffff; }
+:root[data-ui='simple'] .row-leading .order-badge,
+body[data-ui='simple'] .row-leading .order-badge {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: none;
+  min-width: 22px;
+  height: 24px;
+  padding: 0 0.15rem;
+}
+
+/* ↑ ↓ grouped into one obvious pill with real tap targets. */
+.reorder-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--surface-grouped);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  flex: none;
+}
+.reorder-pill .row-icon-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 0;
+  border: none;
+  background: transparent;
+}
+.reorder-pill .row-icon-btn:first-child {
+  box-shadow: inset -1px 0 0 var(--border);
+}
+.reorder-pill .row-icon-btn .sf { width: 20px; height: 20px; }
+.reorder-pill .row-icon-btn:disabled { opacity: 0.32; }
+:root[data-ui='simple'] .reorder-pill,
+body[data-ui='simple'] .reorder-pill {
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight);
+}
+:root[data-ui='simple'] .reorder-pill .row-icon-btn,
+body[data-ui='simple'] .reorder-pill .row-icon-btn {
+  width: 46px;
+  height: 46px;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+:root[data-ui='simple'] .reorder-pill .row-icon-btn:first-child,
+body[data-ui='simple'] .reorder-pill .row-icon-btn:first-child {
+  box-shadow: inset -1px 0 0 var(--glass-border);
+}
+
+/* Drag states: lifted card follows the pointer, others glide aside. */
+body.is-reorder-dragging { cursor: grabbing; user-select: none; }
+.clip-row.is-reorder-dragged {
+  position: relative;
+  animation: none;
+  transition: none;
+  opacity: 0.97;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.32);
+  cursor: grabbing;
+}
+.clip-row.is-reorder-shifted {
+  animation: none;
+  transition: transform 0.18s ease;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .easy-edit-hint { transition: none; }
+  .clip-row.is-reorder-shifted { transition: none; }
+}

@@ -13,9 +13,13 @@ import {
   resolveEasyQualityChoice,
   resolveExportConfig,
   resolveInitialUiMode,
+  reorderTargetIndex,
+  reorderVisualOrder,
   resolveOutputKind,
+  resolveReorderLearned,
   resolveThumbnailEditLearned,
   shouldPromptAdvanced,
+  shouldShowReorderHint,
   shouldShowThumbnailEditHint,
   someClipsBelowTier,
   sourceExceeds4k,
@@ -189,5 +193,34 @@ describe('viewMode', () => {
     expect(shouldShowThumbnailEditHint(false, 3)).toBe(true);
     expect(shouldShowThumbnailEditHint(false, 0)).toBe(false);
     expect(shouldShowThumbnailEditHint(true, 3)).toBe(false);
+  });
+
+  it('teaches reordering only until first reorder, sequenced after the trim hint', () => {
+    expect(resolveReorderLearned('1')).toBe(true);
+    expect(resolveReorderLearned(null)).toBe(false);
+    expect(shouldShowReorderHint(false, 2, false)).toBe(true);
+    expect(shouldShowReorderHint(false, 1, false)).toBe(false);
+    expect(shouldShowReorderHint(false, 3, true)).toBe(false);
+    expect(shouldShowReorderHint(true, 3, false)).toBe(false);
+  });
+
+  it('computes visual order while dragging a clip to a new slot', () => {
+    expect(reorderVisualOrder(4, 0, 2)).toEqual([1, 2, 0, 3]);
+    expect(reorderVisualOrder(4, 3, 1)).toEqual([0, 3, 1, 2]);
+    expect(reorderVisualOrder(4, 1, 1)).toEqual([0, 1, 2, 3]);
+    expect(reorderVisualOrder(4, 9, 1)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('picks the nearest slot centre as the drag target', () => {
+    const centers = [
+      { x: 50, y: 50 },
+      { x: 150, y: 50 },
+      { x: 50, y: 150 },
+      { x: 150, y: 150 },
+    ];
+    expect(reorderTargetIndex(centers, { x: 140, y: 60 }, 0)).toBe(1);
+    expect(reorderTargetIndex(centers, { x: 60, y: 140 }, 0)).toBe(2);
+    expect(reorderTargetIndex(centers, { x: 55, y: 55 }, 0)).toBe(0);
+    expect(reorderTargetIndex([], { x: 0, y: 0 }, 2)).toBe(2);
   });
 });
