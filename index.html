@@ -206,6 +206,26 @@
     </div>
   </div>
 
+  <!-- Post-export success: shown in Easy after the file is actually saved
+       or downloaded. Start a new project, or keep editing this one.
+       Esc / backdrop = Keep editing. -->
+  <div id="successSheet" class="advanced-prompt success-sheet" hidden>
+    <div class="advanced-prompt-card" role="dialog" aria-modal="true"
+      aria-labelledby="successTitle" aria-describedby="successMessage">
+      <div class="success-symbol" aria-hidden="true">
+        <svg class="sf" viewBox="0 0 24 24"><circle class="success-ring" cx="12" cy="12" r="9"/><path class="success-check" d="m8.2 12.4 2.6 2.6 5-5.4"/></svg>
+      </div>
+      <h2 class="advanced-prompt-title" id="successTitle" tabindex="-1">Your video is ready</h2>
+      <p class="success-file" id="successFile"></p>
+      <p class="advanced-prompt-message" id="successMessage">Check your Downloads folder.</p>
+      <div class="advanced-prompt-actions success-actions">
+        <button type="button" class="advanced-prompt-btn advanced-prompt-stay" id="successKeepBtn">Keep editing</button>
+        <button type="button" class="advanced-prompt-btn advanced-prompt-continue" id="successNewBtn">Start new project</button>
+      </div>
+      <button type="button" class="success-save-again" id="successSaveAgainBtn" hidden>Save again</button>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">

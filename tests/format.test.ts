@@ -7,6 +7,7 @@ import {
   fmtTimestampInput,
   isClipTrimmed,
   parseTimestampInput,
+  successSheetCopy,
 } from '../src/ui/format';
 import { makeClip } from './helpers';
 
@@ -70,5 +71,28 @@ describe('escapeHtml', () => {
     expect(escapeHtml(`<img src=x onerror="alert('x')">&.mp4`)).toBe(
       '&lt;img src=x onerror=&quot;alert(&#39;x&#39;)&quot;&gt;&amp;.mp4',
     );
+  });
+});
+
+describe('successSheetCopy', () => {
+  it('video download points at the Downloads folder', () => {
+    expect(
+      successSheetCopy({ audioOnly: false, fileName: 'clipjoin.mp4', bytes: 5 * 1024 ** 2, savedVia: 'download' }),
+    ).toEqual({
+      title: 'Your video is ready',
+      fileLine: 'clipjoin.mp4 · 5.0 MB',
+      message: 'Check your Downloads folder.',
+    });
+  });
+  it('audio saved via picker never claims a location', () => {
+    const copy = successSheetCopy({
+      audioOnly: true,
+      fileName: 'song.m4a',
+      bytes: 2 * 1024 ** 2,
+      savedVia: 'picker',
+    });
+    expect(copy.title).toBe('Your audio is ready');
+    expect(copy.fileLine).toBe('song.m4a · 2.0 MB');
+    expect(copy.message).toBe('Saved — check the place you chose.');
   });
 });

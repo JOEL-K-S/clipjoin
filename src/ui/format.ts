@@ -53,6 +53,30 @@ export function fmtSize(bytes: number): string {
   return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 }
 
+/** How the finished file reached the user, for honest success wording. */
+export type ExportSaveKind = 'picker' | 'download';
+
+/**
+ * Post-export success sheet copy. Never claims a location we don't know:
+ * a save-picker file is wherever the user chose; a blob download lands in
+ * the browser's Downloads folder.
+ */
+export function successSheetCopy(opts: {
+  audioOnly: boolean;
+  fileName: string;
+  bytes: number;
+  savedVia: ExportSaveKind;
+}): { title: string; fileLine: string; message: string } {
+  return {
+    title: opts.audioOnly ? 'Your audio is ready' : 'Your video is ready',
+    fileLine: `${opts.fileName} · ${fmtSize(opts.bytes)}`,
+    message:
+      opts.savedVia === 'picker'
+        ? 'Saved — check the place you chose.'
+        : 'Check your Downloads folder.',
+  };
+}
+
 export function clipTrimmedDuration(c: ClipMetadata): number {
   return keptDuration(c);
 }
