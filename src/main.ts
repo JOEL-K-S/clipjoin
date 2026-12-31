@@ -1797,16 +1797,16 @@ function renderQueue(): void {
      * version drops the play button (the transport bar owns playback) and
      * the "Gain" word (the speaker icon says it).
      */
-    const makeGainRow = (inDrawer: boolean) =>
+    const makeGainRow = (inDrawer: boolean, inRail = false) =>
       c.hasAudio
         ? `
-        <div class="clip-gain-row${inDrawer ? ' is-drawer' : ''}${cfgMode === 'copy' ? ' is-ignored' : ''}">
+        <div class="clip-gain-row${inDrawer ? ' is-drawer' : ''}${inRail ? ' is-rail' : ''}${cfgMode === 'copy' ? ' is-ignored' : ''}">
           ${inDrawer ? '' : `<button type="button" class="clip-play-btn" ${isBusy ? 'disabled' : ''} title="Preview clip audio with gain" aria-label="Preview clip audio with gain">${ICONS.play}</button>`}
           <button type="button" class="clip-mute-btn${isMuted ? ' is-muted' : ''}" ${isBusy ? 'disabled' : ''} title="${isMuted ? 'Unmute clip audio' : 'Mute clip audio'}" aria-label="${isMuted ? 'Unmute clip audio' : 'Mute clip audio'}" aria-pressed="${isMuted}">
             ${isMuted ? ICONS.volumeMuted : ICONS.volume}
           </button>
           ${inDrawer ? '' : '<span class="clip-gain-label">Gain</span>'}
-          <input type="range" class="clip-gain-slider" min="${MIN_GAIN_DB}" max="${MAX_GAIN_DB}" step="0.5" value="${gainDb}" ${isBusy || isMuted ? 'disabled' : ''} aria-label="Audio volume for ${escapeHtml(c.name)} (dB)" />
+          <input type="range" class="clip-gain-slider" min="${MIN_GAIN_DB}" max="${MAX_GAIN_DB}" step="0.5" value="${gainDb}" ${isBusy || isMuted ? 'disabled' : ''}${inRail ? ' orient="vertical" aria-orientation="vertical"' : ''} aria-label="Audio volume for ${escapeHtml(c.name)} (dB)" />
           <span class="clip-gain-val">${formatGainDb(gainDb, isMuted)}</span>
           <span class="clip-clipping-badge" title="Audio peaks exceed 0 dBFS — lower the volume to avoid clipping">Peak</span>
           <button type="button" class="clip-gain-reset" ${isBusy || !hasGain ? 'disabled' : ''} title="Reset audio volume to 0 dB">0 dB</button>
@@ -1995,21 +1995,19 @@ function renderQueue(): void {
       const cachedThumb = thumbCache.get(c.id);
       const filmstripUrl = typeof cachedThumb === 'string' ? cachedThumb : null;
 
-      drawer.innerHTML = `
-        ${
-          isFocused
-            ? `<div class="editor-head">
-                 <span class="editor-title" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
-                 <button type="button" class="easy-done-btn" ${dis} title="Done editing">${ICONS.checkMark}<span>Done</span></button>
-               </div>`
-            : ''
-        }
-        <div class="trim-preview">
+      const headHtml = isFocused
+        ? `<div class="editor-head">
+             <span class="editor-title" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
+             <button type="button" class="easy-done-btn" ${dis} title="Done editing">${ICONS.checkMark}<span>Done</span></button>
+           </div>`
+        : '';
+      const stageHtml = `
           <div class="trim-preview-stage" style="--clip-aspect: ${aspect}; aspect-ratio: ${aspect};">
             <div class="trim-poster">${thumbHtml(c)}</div>
             <button type="button" class="trim-preview-big" ${dis} title="Play preview" aria-label="Play preview">${ICONS.play}</button>
             <span class="trim-preview-err" role="alert"></span>
-          </div>
+          </div>`;
+      const transportHtml = `
           <div class="trim-transport">
             <span class="trim-transport-side" aria-hidden="true"></span>
             <div class="trim-transport-btns">
@@ -2018,23 +2016,19 @@ function renderQueue(): void {
               <button type="button" class="trim-transport-btn trim-skip-end" ${dis} title="Go to end of kept video" aria-label="Go to end of kept video">${ICONS.skipEnd}</button>
             </div>
             <span class="trim-preview-time">${fmtTimestampInput(previewAt)} / ${fmtTimestampInput(c.durationSec)}</span>
-          </div>
-        </div>
-        <div class="trim-timeline-slot"></div>
-        <div class="trim-status" role="status"></div>
-        ${
-          !showInlineGain
-            ? c.hasAudio
-              ? makeGainRow(true)
-              : `<div class="clip-gain-row is-drawer is-silent"><span class="clip-mute-btn is-muted" aria-hidden="true">${ICONS.volumeMuted}</span><span class="clip-gain-silent">No audio</span></div>`
-            : ''
-        }
-        <div class="trim-ranges"></div>
+          </div>`;
+      const volumeHtml = !showInlineGain
+        ? c.hasAudio
+          ? makeGainRow(true, isFocused)
+          : `<div class="clip-gain-row is-drawer${isFocused ? ' is-rail' : ''} is-silent"><span class="clip-mute-btn is-muted" aria-hidden="true">${ICONS.volumeMuted}</span><span class="clip-gain-silent">No audio</span></div>`
+        : '';
+      const actionsHtml = `
         <div class="trim-actions">
           <button type="button" class="trim-add-btn" title="Keep another part of this clip">${ICONS.plus}<span>Part</span></button>
           <span class="trim-summary">${ICONS.scissors}<span class="trim-summary-text"></span></span>
           <button type="button" class="trim-reset-btn" title="Reset trim to the whole video">${ICONS.reset}<span>Reset</span></button>
-        </div>
+        </div>`;
+      const tailHtml = `
         <p class="trim-preview-note adv-only">Source preview. Lossless export may start at an earlier keyframe, and fades or final encoding can differ.</p>
         <div class="trim-frame adv-only">
           <label class="trim-field">
@@ -2044,8 +2038,37 @@ function renderQueue(): void {
           <button type="button" class="trim-frame-btn" data-format="jpeg" title="Save this frame as a JPG thumbnail">Save JPG</button>
           <button type="button" class="trim-frame-btn" data-format="png" title="Save this frame as a lossless PNG">Save PNG</button>
           <span class="trim-frame-status" role="status"></span>
+        </div>`;
+      /*
+       * Easy focused editor is a viewport-fitted grid (see styles.css):
+       * header / viewer + side volume rail / transport / timeline / status,
+       * with the rail carrying volume + Keeping/+Part/Reset on desktop and
+       * collapsing to a slim vertical volume rail + bottom actions on mobile
+       * (display:contents re-places the same nodes, nothing is duplicated).
+       * Advanced keeps the classic scrolling column.
+       */
+      drawer.innerHTML = isFocused
+        ? `${headHtml}
+        <div class="editor-main">
+          <div class="trim-preview">${stageHtml}</div>
+          <aside class="editor-rail" aria-label="Volume and clip actions">
+            ${volumeHtml}
+            ${actionsHtml}
+          </aside>
         </div>
-      `;
+        ${transportHtml}
+        <div class="trim-timeline-slot"></div>
+        <div class="trim-status" role="status"></div>
+        <div class="trim-ranges"></div>
+        ${tailHtml}`
+        : `${headHtml}
+        <div class="trim-preview">${stageHtml}${transportHtml}</div>
+        <div class="trim-timeline-slot"></div>
+        <div class="trim-status" role="status"></div>
+        ${volumeHtml}
+        <div class="trim-ranges"></div>
+        ${actionsHtml}
+        ${tailHtml}`;
       if (!showInlineGain && c.hasAudio) bindGainRow(drawer);
       drawer.querySelector('.easy-done-btn')?.addEventListener('click', unfocusClip);
 
@@ -2059,7 +2082,10 @@ function renderQueue(): void {
 
       const summaryText = (rs: typeof ranges) => {
         const kept = rs.reduce((acc, r) => acc + Math.max(0, r.end - r.start), 0);
-        return `Keeping ${fmtDuration(kept)} of ${fmtDuration(c.durationSec)}${rs.length > 1 ? ` · ${rs.length} parts` : ''}`;
+        // Easy rail/footer is narrow: short form there, full sentence in Advanced.
+        return isFocused
+          ? `${fmtDuration(kept)} / ${fmtDuration(c.durationSec)}${rs.length > 1 ? ` · ${rs.length} parts` : ''}`
+          : `Keeping ${fmtDuration(kept)} of ${fmtDuration(c.durationSec)}${rs.length > 1 ? ` · ${rs.length} parts` : ''}`;
       };
 
       /** Exact Start/End fields (Advanced). Rebuilt only on structural changes. */
@@ -2236,6 +2262,10 @@ function renderQueue(): void {
         void audioPreview.togglePlay(c, startAt);
       };
       drawer.querySelector('.trim-preview-big')?.addEventListener('click', togglePreview);
+      drawer.querySelector('.trim-preview-stage')?.addEventListener('click', (ev) => {
+        if ((ev.target as HTMLElement).closest('.trim-preview-big')) return;
+        togglePreview();
+      });
       drawer.querySelector('.trim-preview-play')?.addEventListener('click', togglePreview);
       drawer.querySelector('.trim-skip-start')?.addEventListener('click', () => {
         showFrameAt(getRanges(c)[0].start);
