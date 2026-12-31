@@ -187,6 +187,21 @@ export function shouldPromptAdvanced(current: UiMode, target: UiMode, dontAskAga
   return current === 'simple' && target === 'advanced' && !dontAskAgain;
 }
 
+/** Parse the persisted "user has opened the thumbnail editor" flag. */
+export function resolveThumbnailEditLearned(stored: string | null | undefined): boolean {
+  return stored === '1';
+}
+
+/**
+ * First-time teaching for thumbnail editing: show the "Tap a video to
+ * trim it" hint (and pulse the first thumbnail) only until the user has
+ * opened the focused editor once, and only when there is a thumbnail to
+ * tap. Busy state suppresses the pulse, not the hint text.
+ */
+export function shouldShowThumbnailEditHint(learned: boolean, clipCount: number): boolean {
+  return !learned && clipCount > 0;
+}
+
 /** Parse persisted storage preference, falling back to viewport default when unset or invalid. */
 export function resolveInitialUiMode(stored: string | null, isMobileViewport: boolean): UiMode {
   if (stored === 'simple' || stored === 'advanced') return stored;

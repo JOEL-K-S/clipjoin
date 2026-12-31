@@ -14,7 +14,9 @@ import {
   resolveExportConfig,
   resolveInitialUiMode,
   resolveOutputKind,
+  resolveThumbnailEditLearned,
   shouldPromptAdvanced,
+  shouldShowThumbnailEditHint,
   someClipsBelowTier,
   sourceExceeds4k,
   type AdvancedExportState,
@@ -177,5 +179,15 @@ describe('viewMode', () => {
     expect(someClipsBelowTier([{ width: 3840, height: 2160 }], '4k')).toBe(false);
     expect(sourceExceeds4k([{ width: 7680, height: 4320 }])).toBe(true);
     expect(sourceExceeds4k([{ width: 3840, height: 2160 }])).toBe(false);
+  });
+
+  it('teaches thumbnail editing only until the editor is opened once', () => {
+    expect(resolveThumbnailEditLearned('1')).toBe(true);
+    expect(resolveThumbnailEditLearned(null)).toBe(false);
+    expect(resolveThumbnailEditLearned('junk')).toBe(false);
+    expect(shouldShowThumbnailEditHint(false, 1)).toBe(true);
+    expect(shouldShowThumbnailEditHint(false, 3)).toBe(true);
+    expect(shouldShowThumbnailEditHint(false, 0)).toBe(false);
+    expect(shouldShowThumbnailEditHint(true, 3)).toBe(false);
   });
 });

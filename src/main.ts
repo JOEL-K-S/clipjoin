@@ -203,7 +203,9 @@ import {
   modeStartNote,
   formatAnnouncer,
   easyAddBtn,
+  easyAddEditHint,
   easyAddGrid,
+  easyEditHint,
   easyAddTotal,
   addBackBtn,
   addNextBtn,
@@ -246,7 +248,9 @@ import {
   resolveExportConfig,
   resolveInitialUiMode,
   resolveOutputKind,
+  resolveThumbnailEditLearned,
   shouldPromptAdvanced,
+  shouldShowThumbnailEditHint,
   someClipsBelowTier,
   sourceExceeds4k,
   type AdvancedExportState,
@@ -329,6 +333,30 @@ let currentUiMode: UiMode = readInitialUiMode();
 type EasyScreen = 'format' | 'add' | 'edit' | 'merge';
 let easyScreen: EasyScreen = 'format';
 let focusedClipId: string | null = null;
+
+/*
+ * Thumbnail-edit teaching: until the user opens the focused editor once,
+ * Easy shows a "Tap a video to trim it" hint and gently pulses the first
+ * thumbnail. Opening the editor (any entry point) sets this forever.
+ */
+const THUMBNAIL_EDIT_LEARNED_KEY = 'cj-learned-thumbnail-edit';
+let thumbnailEditLearned = (() => {
+  try {
+    return resolveThumbnailEditLearned(localStorage.getItem(THUMBNAIL_EDIT_LEARNED_KEY));
+  } catch {
+    return false;
+  }
+})();
+
+function markThumbnailEditLearned(): void {
+  if (thumbnailEditLearned) return;
+  thumbnailEditLearned = true;
+  try {
+    localStorage.setItem(THUMBNAIL_EDIT_LEARNED_KEY, '1');
+  } catch {
+    // Storage unavailable: teaching simply returns next visit.
+  }
+}
 /** Pending auto-advance after tapping a format card (null = none). */
 let formatAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -542,6 +570,7 @@ function setEasyScreen(screen: EasyScreen, focusHeading = true): void {
 /** Zoom into one video's editor (trim + audio + captions) on the Edit screen. */
 function focusClip(clipId: string): void {
   if (isBusy) return;
+  markThumbnailEditLearned();
   focusedClipId = clipId;
   openTrimIds.clear();
   openTrimIds.add(clipId);
@@ -2073,6 +2102,22 @@ const THUMB_PLACEHOLDER =
 const AUDIO_THUMB =
   '<span class="easy-thumb-fallback is-audio" aria-hidden="true"><svg class="sf" viewBox="0 0 24 24"><path d="M9 18.5V6l10-2v11.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg></span>';
 
+/** Scissors badge on every Easy thumbnail: "this picture is a button". */
+const EDIT_BADGE = `<span class="easy-thumb-edit-badge" aria-hidden="true">${ICONS.scissors}</span>`;
+
+/**
+ * Whether the first thumbnail should gently pulse to invite a tap:
+ * first-time users only, never while busy or behind a dialog/gate.
+ */
+function thumbnailInviteActive(): boolean {
+  return (
+    shouldShowThumbnailEditHint(thumbnailEditLearned, clips.length) &&
+    !isBusy &&
+    !resumeGateOpen &&
+    document.body.dataset.advancedPrompt !== '1'
+  );
+}
+
 function thumbHtml(clip: ClipMetadata): string {
   if (!clip.width && !clip.height) return AUDIO_THUMB;
   const url = thumbnailFor(clip);
@@ -2463,6 +2508,15 @@ function updateEasyWizard(totalDur: number): void {
   }
   easyAddGrid.setAttribute('aria-label', audioOnlySelected() ? 'Added audio and videos' : 'Added videos');
 
+  // First-time teaching: hint on both screens whose thumbnails open the
+  // editor (Add + Edit), until the editor has been opened once.
+  const showEditHint = shouldShowThumbnailEditHint(thumbnailEditLearned, clips.length);
+  for (const hint of [easyAddEditHint, easyEditHint]) {
+    hint.hidden = !showEditHint;
+    const label = hint.querySelector('span');
+    if (label) label.textContent = audioOnlySelected() ? 'Tap to trim' : 'Tap a video to trim it';
+  }
+
   // No sound anywhere: audio-only has nothing to export, so fall back to
   // Video (in place, no re-render) and say why under the switch.
   const queueHasAudio = hasAnyAudio(clips);
@@ -2557,12 +2611,14 @@ function updateEasyWizard(totalDur: number): void {
   });
 
   // Add screen: thumbnails of what's in, big add tile handled by CSS order.
+  const inviteFirstThumb = thumbnailInviteActive();
   easyAddGrid.innerHTML = clips
     .map(
       (c, i) => `
-      <div class="easy-thumb-card">
+      <div class="easy-thumb-card${inviteFirstThumb && i === 0 ? ' is-invite' : ''}">
         <button type="button" class="easy-thumb-main" data-clip="${c.id}" title="Edit ${escapeHtml(c.name)}" aria-label="Edit ${escapeHtml(c.name)}">
           ${thumbHtml(c)}
+          ${EDIT_BADGE}
           <span class="easy-thumb-order">${i + 1}</span>
           ${needsDecodeFix(c) ? `<span class="easy-thumb-audio-fix" title="${escapeHtml(decodeFixIssue(c))} — convert on this device so preview and export work">${needsAudioFix(c) ? audioFixBadgeLabel(c) : 'Convert'}</span>` : ''}
           ${audioOnlySelected() && !c.hasAudio ? '<span class="easy-thumb-audio-fix is-silent" title="This video has no sound; it will contribute silence">No sound</span>' : ''}
@@ -2767,6 +2823,7 @@ function renderQueue(): void {
   const mismatched = new Set(compat ? compat.mismatchedIndices : []);
 
   queueList.innerHTML = '';
+  const inviteFirstThumb = currentUiMode === 'simple' && thumbnailInviteActive();
   openTimelines.clear();
   openCaptionEditors.clear();
   clipRowEls.clear();
@@ -3011,8 +3068,9 @@ function renderQueue(): void {
         ${ICONS.grip}
         <span class="order-badge">${i + 1}</span>
       </div>
-      <button type="button" class="clip-thumb-btn easy-only" ${isBusy ? 'disabled' : ''} title="Edit ${escapeHtml(c.name)}" aria-label="Edit ${escapeHtml(c.name)}">
+      <button type="button" class="clip-thumb-btn easy-only${inviteFirstThumb && i === 0 && !isFocused ? ' is-invite' : ''}" ${isBusy ? 'disabled' : ''} title="Edit ${escapeHtml(c.name)}" aria-label="Edit ${escapeHtml(c.name)}">
         ${thumbHtml(c)}
+        ${EDIT_BADGE}
         <span class="easy-thumb-dur">${durSpec}</span>
         ${trimmed ? '<span class="easy-thumb-trimmed" title="Trimmed"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="6.5" r="2.2"/><circle cx="6" cy="13.5" r="2.2"/><path d="M8 7.5 16 14M8 12.5 16 6"/></svg></span>' : ''}
       </button>

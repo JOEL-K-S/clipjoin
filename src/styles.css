@@ -3490,6 +3490,97 @@ body[data-ui='simple'][data-easy-screen='merge'] .sequence-panel {
 .easy-thumb-remove:hover:not(:disabled) { background: var(--red); }
 .easy-thumb-remove .sf { width: 18px; height: 18px; }
 
+/*
+ * Edit badge: a glass scissors circle on every Easy thumbnail, bottom-left
+ * (order/Dolby own the top, duration bottom-right, remove top-right).
+ * It says "this picture is a button" without words. The orange trimmed
+ * badge shifts right to sit beside it instead of underneath.
+ */
+.easy-thumb-edit-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 2;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(28, 28, 30, 0.72);
+  -webkit-backdrop-filter: blur(12px) saturate(180%);
+  backdrop-filter: blur(12px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
+  color: #ffffff;
+  pointer-events: none;
+  transition: transform 0.18s ease;
+}
+.easy-thumb-edit-badge .sf { width: 17px; height: 17px; }
+.clip-thumb-btn .easy-thumb-trimmed { left: 46px; }
+.easy-thumb-main,
+.clip-thumb-btn { transition: transform 0.18s ease; }
+@media (hover: hover) {
+  .easy-thumb-card:hover .easy-thumb-main { transform: scale(1.02); }
+  .clip-thumb-btn:hover:not(:disabled) { transform: scale(1.015); }
+  .easy-thumb-card:hover .easy-thumb-edit-badge,
+  .clip-thumb-btn:hover:not(:disabled) .easy-thumb-edit-badge { transform: scale(1.18); }
+}
+
+/* First-time hint: one short line, gone forever after the first edit. */
+.easy-edit-hint {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: fit-content;
+  margin: 1.2rem auto 0;
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  background: var(--glass-bg-soft);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight);
+  color: var(--easy-label);
+  font-size: 16px;
+  font-weight: 600;
+}
+.easy-edit-hint[hidden] { display: none; }
+.easy-edit-hint .sf { width: 22px; height: 22px; color: var(--blue); flex: none; }
+.easy-edit-hint:not([hidden]) + .easy-thumb-grid { margin-top: 0.9rem; }
+.sequence-panel .easy-edit-hint { margin-top: 0.2rem; margin-bottom: 0.9rem; }
+:root[data-ui='simple'][data-easy-focus='1'] .easy-edit-hint,
+body[data-ui='simple'][data-easy-focus='1'] .easy-edit-hint { display: none; }
+
+/*
+ * Invite pulse: until the editor is opened once, the first thumbnail
+ * breathes gently (slow scale + soft blue glow, badge glowing with it)
+ * so a first-time user is tempted to tap. One tile only, never noise.
+ */
+@keyframes easy-thumb-invite {
+  0%, 100% { transform: scale(1); box-shadow: var(--glass-highlight), var(--glass-shadow); }
+  50% {
+    transform: scale(1.03);
+    box-shadow: var(--glass-highlight), 0 0 0 3px rgba(0, 122, 255, 0.35), 0 10px 28px rgba(0, 122, 255, 0.35);
+  }
+}
+@keyframes easy-thumb-badge-glow {
+  0%, 100% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35); }
+  50% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 0 4px rgba(0, 122, 255, 0.45), 0 4px 16px rgba(0, 122, 255, 0.55); }
+}
+.easy-thumb-card.is-invite {
+  animation: easy-screen-in 0.3s ease both, easy-thumb-invite 1.9s ease-in-out 0.4s infinite;
+}
+.clip-thumb-btn.is-invite { animation: easy-thumb-invite 1.9s ease-in-out 0.4s infinite; }
+.is-invite .easy-thumb-edit-badge { animation: easy-thumb-badge-glow 1.9s ease-in-out 0.4s infinite; }
+/* Never pulse behind a dialog or the resume gate. */
+body[data-advanced-prompt='1'] .is-invite,
+body[data-advanced-prompt='1'] .is-invite .easy-thumb-edit-badge,
+body[data-resume-gate='1'] .is-invite,
+body[data-resume-gate='1'] .is-invite .easy-thumb-edit-badge {
+  animation-play-state: paused;
+}
+
 /* Workspace panels become the Edit / Merge screens (glass sheets). */
 :root[data-ui='simple'] .workspace,
 body[data-ui='simple'] .workspace {
@@ -4164,6 +4255,12 @@ body[data-ui='simple'] .progress-pct { color: var(--easy-label); }
 @media (prefers-reduced-motion: reduce) {
   .easy-screen,
   .easy-thumb-card,
+  .easy-thumb-card.is-invite,
+  .clip-thumb-btn.is-invite,
+  .is-invite .easy-thumb-edit-badge,
+  .easy-thumb-main,
+  .clip-thumb-btn,
+  .easy-thumb-edit-badge,
   .format-card,
   .easy-add-zone,
   .easy-next-btn,
