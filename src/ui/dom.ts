@@ -153,7 +153,10 @@ export const downloadMergedSrtBtn = $<HTMLButtonElement>('downloadMergedSrtBtn')
 export const downloadMergedVttBtn = $<HTMLButtonElement>('downloadMergedVttBtn');
 
 export function setStatusChip(el: HTMLElement, text: string, tone: 'ok' | 'warn'): void {
-  el.className = `status-chip ${tone}`;
+  // Preserve other classes (notably adv-only, which keeps these diagnostic
+  // pills out of Easy mode) — overwriting className leaked them into Easy.
+  el.classList.remove('ok', 'warn');
+  el.classList.add('status-chip', tone);
   const textNode = el.querySelector('.status-text');
   if (textNode) textNode.textContent = text;
 }
