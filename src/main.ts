@@ -170,6 +170,15 @@ import {
   editNextHint,
   mergeBackBtn,
   easyMergeSummary,
+  easyPreviewStage,
+  easyPreviewVideo,
+  easyPreviewPoster,
+  easyPreviewSegments,
+  easyPreviewPlayBtn,
+  easyPreviewRestartBtn,
+  easyPreviewNote,
+  easyPreviewTime,
+  easyPreviewClip,
   easyFormatTitle,
   easyAddTitle,
   easyEditTitle,
@@ -195,6 +204,13 @@ import {
   parseTimestampInput,
 } from './ui/format';
 import { expandClipRanges, getRanges, setRanges, suggestNextRange } from './trimRanges';
+import {
+  buildPreviewSequence,
+  previewElapsedAt,
+  previewSegmentProgress,
+  previewTotalDuration,
+  type PreviewSegment,
+} from './previewSequence';
 import { ICONS } from './ui/icons';
 import { initInstallPrompt } from './ui/installPrompt';
 import { initLogsModal } from './ui/logsModal';
@@ -259,6 +275,23 @@ let selectedEasyFormat: EasyFormat = (() => {
   }
 })();
 
+/**
+ * Compact Portrait/Landscape switcher shown at the top of Add / Edit /
+ * Preview and inside the focused editor header, so the shape can be
+ * changed mid-flow without going back to the first screen.
+ */
+function formatSwitchHtml(): string {
+  const side = (format: EasyFormat, label: string, ratio: string) => {
+    const on = selectedEasyFormat === format;
+    return `<button type="button" class="easy-format-switch-btn is-${format}${on ? ' is-selected' : ''}" data-easy-format="${format}" aria-pressed="${on}" aria-label="${label} ${ratio}" title="${label} ${ratio}" ${isBusy ? 'disabled' : ''}>
+      <span class="format-shape-mini format-shape-mini-${format}" aria-hidden="true"></span>
+      <span class="easy-format-switch-label">${label}</span>
+      <span class="easy-format-switch-ratio">${ratio}</span>
+    </button>`;
+  };
+  return `<div class="easy-format-switch" role="group" aria-label="Video shape">${side('portrait', 'Portrait', '9:16')}${side('landscape', 'Landscape', '16:9')}</div>`;
+}
+
 function activeExportConfig(): AdvancedExportState {
   return resolveExportConfig(
     currentUiMode,
@@ -285,6 +318,7 @@ function activeExactResolution(): { width: number; height: number } | undefined 
 }
 
 function setEasyScreen(screen: EasyScreen, focusHeading = true): void {
+  if (screen !== 'merge') stopFinalPreview();
   easyScreen = screen;
   document.documentElement.dataset.easyScreen = screen;
   document.body.dataset.easyScreen = screen;
@@ -386,6 +420,7 @@ function applyUiMode(mode: UiMode, persist = false): void {
     document.documentElement.dataset.easyScreen = easyScreen;
     document.body.dataset.easyScreen = easyScreen;
   } else {
+    stopFinalPreview();
     focusedClipId = null;
     document.documentElement.dataset.easyFocus = '';
     document.body.dataset.easyFocus = '';
@@ -1140,6 +1175,7 @@ function removeClip(index: number): void {
       captionAbort?.abort();
     }
     if (audioPreview.getState().clipId === removed.id) audioPreview.stop();
+    if (finalPreview.currentClipId === removed.id) stopFinalPreview();
   }
   clips = clips.filter((_, i) => i !== index);
   recomputeAndRender();
@@ -1479,6 +1515,348 @@ function thumbHtml(clip: ClipMetadata): string {
   return url ? `<img class="easy-thumb-img" src="${url}" alt="" />` : THUMB_PLACEHOLDER;
 }
 
+/*
+ * Final preview (Preview screen): plays the finished video before making
+ * it — clips in order, only kept ranges, per-clip volume — inside a stage
+ * framed exactly like the chosen Portrait/Landscape output. One <video>
+ * element walks the segment sequence; object URLs are cached per clip and
+ * revoked when a clip leaves the queue.
+ */
+interface FinalPreviewState {
+  signature: string;
+  segments: PreviewSegment[];
+  index: number;
+  playing: boolean;
+  started: boolean;
+  ended: boolean;
+  loading: boolean;
+  currentClipId: string | null;
+  urls: Map<string, string>;
+  failedClipIds: Set<string>;
+  token: number;
+  raf: number | null;
+}
+
+const finalPreview: FinalPreviewState = {
+  signature: '',
+  segments: [],
+  index: 0,
+  playing: false,
+  started: false,
+  ended: false,
+  loading: false,
+  currentClipId: null,
+  urls: new Map(),
+  failedClipIds: new Set(),
+  token: 0,
+  raf: null,
+};
+
+function finalPreviewSignature(): string {
+  return JSON.stringify(
+    clips.map((c) => [c.id, getRanges(c), c.audioGainDb ?? 0, Boolean(c.audioMuted), c.hasAudio]),
+  );
+}
+
+function updateFinalPreviewProgress(): void {
+  const { segments, index } = finalPreview;
+  const total = previewTotalDuration(segments);
+  const elapsed = finalPreview.ended
+    ? total
+    : previewElapsedAt(segments, index, easyPreviewVideo.currentTime || 0);
+  easyPreviewTime.textContent = `${fmtDuration(elapsed)} / ${fmtDuration(total)}`;
+  const current = segments[index];
+  easyPreviewClip.textContent = current ? current.clipName : '';
+  easyPreviewClip.title = current ? current.clipName : '';
+  easyPreviewSegments.querySelectorAll<HTMLElement>('.easy-preview-seg-fill').forEach((fill, i) => {
+    const seg = segments[i];
+    const progress = !seg
+      ? 0
+      : finalPreview.ended || i < index
+        ? 1
+        : i > index
+          ? 0
+          : previewSegmentProgress(seg, easyPreviewVideo.currentTime || seg.start);
+    fill.style.transform = `scaleX(${progress})`;
+  });
+}
+
+function updateFinalPreviewUI(): void {
+  const { playing, ended, started, segments } = finalPreview;
+  easyPreviewStage.classList.toggle('is-playing', playing);
+  easyPreviewPlayBtn.innerHTML = ended ? ICONS.reset : playing ? ICONS.pause : ICONS.play;
+  const label = ended ? 'Watch again' : playing ? 'Pause preview' : 'Play preview';
+  easyPreviewPlayBtn.setAttribute('aria-label', label);
+  easyPreviewPlayBtn.title = label;
+  easyPreviewPlayBtn.disabled = isBusy || segments.length === 0;
+  easyPreviewRestartBtn.disabled = isBusy || segments.length === 0 || !started;
+  updateFinalPreviewProgress();
+}
+
+function cancelFinalPreviewRaf(): void {
+  if (finalPreview.raf !== null) cancelAnimationFrame(finalPreview.raf);
+  finalPreview.raf = null;
+}
+
+function finalPreviewTick(): void {
+  finalPreview.raf = null;
+  if (!finalPreview.playing) return;
+  const segment = finalPreview.segments[finalPreview.index];
+  if (!segment) return;
+  if (!finalPreview.loading && easyPreviewVideo.currentTime >= segment.end - 0.04) {
+    advanceFinalPreview();
+    return;
+  }
+  updateFinalPreviewProgress();
+  finalPreview.raf = requestAnimationFrame(finalPreviewTick);
+}
+
+function startFinalPreviewRaf(): void {
+  cancelFinalPreviewRaf();
+  finalPreview.raf = requestAnimationFrame(finalPreviewTick);
+}
+
+function finishFinalPreview(): void {
+  finalPreview.playing = false;
+  finalPreview.ended = true;
+  finalPreview.loading = false;
+  cancelFinalPreviewRaf();
+  easyPreviewVideo.pause();
+  updateFinalPreviewUI();
+}
+
+function advanceFinalPreview(): void {
+  const next = finalPreview.index + 1;
+  if (next >= finalPreview.segments.length) {
+    finishFinalPreview();
+    return;
+  }
+  loadFinalPreviewSegment(next, true);
+}
+
+/** A clip the browser cannot play: note it, skip it, keep previewing the rest. */
+function failFinalPreviewSegment(segment: PreviewSegment, token: number): void {
+  if (token !== finalPreview.token) return;
+  finalPreview.token++;
+  finalPreview.failedClipIds.add(segment.clipId);
+  easyPreviewNote.textContent = `Preview can't play “${segment.clipName}” in this browser — making the video may still work.`;
+  easyPreviewNote.hidden = false;
+  const next = finalPreview.segments.findIndex(
+    (s, i) => i > finalPreview.index && !finalPreview.failedClipIds.has(s.clipId),
+  );
+  if (next === -1) {
+    finalPreview.playing = false;
+    finalPreview.started = false;
+    finalPreview.loading = false;
+    cancelFinalPreviewRaf();
+    easyPreviewVideo.pause();
+    easyPreviewStage.classList.remove('has-frame');
+    updateFinalPreviewUI();
+    return;
+  }
+  loadFinalPreviewSegment(next, true);
+}
+
+function loadFinalPreviewSegment(index: number, autoplay: boolean): void {
+  const segment = finalPreview.segments[index];
+  if (!segment) {
+    finishFinalPreview();
+    return;
+  }
+  const clip = clips.find((c) => c.id === segment.clipId);
+  if (!clip) {
+    finalPreview.index = index;
+    advanceFinalPreview();
+    return;
+  }
+  finalPreview.index = index;
+  finalPreview.loading = true;
+  const token = ++finalPreview.token;
+  easyPreviewVideo.volume = segment.volume;
+  easyPreviewVideo.muted = segment.volume === 0;
+
+  const seekAndPlay = () => {
+    if (token !== finalPreview.token) return;
+    try {
+      easyPreviewVideo.currentTime = segment.start;
+    } catch {
+      // Seeking can throw before metadata; the play attempt below surfaces it.
+    }
+    // currentTime reports the seek target immediately, so end-of-range
+    // detection is safe from here — including same-clip next parts, where
+    // no fresh 'playing' event fires to clear the loading flag.
+    finalPreview.loading = false;
+    updateFinalPreviewUI();
+    if (!autoplay || !finalPreview.playing) return;
+    startFinalPreviewRaf();
+    easyPreviewVideo.play().catch((err: unknown) => {
+      if (token !== finalPreview.token) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        finalPreview.playing = false;
+        finalPreview.loading = false;
+        cancelFinalPreviewRaf();
+        updateFinalPreviewUI();
+        return;
+      }
+      failFinalPreviewSegment(segment, token);
+    });
+  };
+
+  if (finalPreview.currentClipId !== segment.clipId || !easyPreviewVideo.src) {
+    finalPreview.currentClipId = segment.clipId;
+    let url = finalPreview.urls.get(segment.clipId);
+    if (!url) {
+      url = URL.createObjectURL(clip.file);
+      finalPreview.urls.set(segment.clipId, url);
+    }
+    easyPreviewVideo.src = url;
+    easyPreviewVideo.load();
+    const onMeta = () => {
+      cleanup();
+      seekAndPlay();
+    };
+    const onError = () => {
+      cleanup();
+      failFinalPreviewSegment(segment, token);
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
+      if (easyPreviewVideo.readyState < 1) failFinalPreviewSegment(segment, token);
+    }, 6000);
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      easyPreviewVideo.removeEventListener('loadedmetadata', onMeta);
+      easyPreviewVideo.removeEventListener('error', onError);
+    };
+    easyPreviewVideo.addEventListener('loadedmetadata', onMeta);
+    easyPreviewVideo.addEventListener('error', onError);
+    if (easyPreviewVideo.readyState >= 1) onMeta();
+  } else if (easyPreviewVideo.readyState >= 1) {
+    seekAndPlay();
+  } else {
+    easyPreviewVideo.addEventListener('loadedmetadata', seekAndPlay, { once: true });
+  }
+  updateFinalPreviewUI();
+}
+
+function restartFinalPreview(): void {
+  if (isBusy || finalPreview.segments.length === 0) return;
+  audioPreview.stop();
+  finalPreview.failedClipIds.clear();
+  easyPreviewNote.hidden = true;
+  finalPreview.ended = false;
+  finalPreview.started = true;
+  finalPreview.playing = true;
+  loadFinalPreviewSegment(0, true);
+  startFinalPreviewRaf();
+  updateFinalPreviewUI();
+}
+
+function toggleFinalPreview(): void {
+  if (isBusy || finalPreview.segments.length === 0) return;
+  if (finalPreview.playing) {
+    finalPreview.playing = false;
+    cancelFinalPreviewRaf();
+    easyPreviewVideo.pause();
+    updateFinalPreviewUI();
+    return;
+  }
+  if (finalPreview.ended || !finalPreview.started) {
+    restartFinalPreview();
+    return;
+  }
+  audioPreview.stop();
+  finalPreview.playing = true;
+  const segment = finalPreview.segments[finalPreview.index];
+  easyPreviewVideo.play().catch((err: unknown) => {
+    if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'NotAllowedError')) {
+      finalPreview.playing = false;
+      cancelFinalPreviewRaf();
+      updateFinalPreviewUI();
+      return;
+    }
+    if (segment) failFinalPreviewSegment(segment, finalPreview.token);
+  });
+  startFinalPreviewRaf();
+  updateFinalPreviewUI();
+}
+
+/** Stop and reset the preview (leaving the screen, exporting, Advanced…). */
+function stopFinalPreview(): void {
+  finalPreview.token++;
+  finalPreview.playing = false;
+  finalPreview.started = false;
+  finalPreview.ended = false;
+  finalPreview.loading = false;
+  finalPreview.index = 0;
+  finalPreview.currentClipId = null;
+  cancelFinalPreviewRaf();
+  easyPreviewVideo.pause();
+  easyPreviewVideo.removeAttribute('src');
+  easyPreviewVideo.load();
+  easyPreviewStage.classList.remove('has-frame');
+  updateFinalPreviewUI();
+}
+
+/**
+ * Keep the preview in sync with the queue and the chosen format. Rebuilds
+ * the sequence only when clips/ranges/volume actually change, so switching
+ * Portrait/Landscape mid-preview just re-frames the stage and keeps playing.
+ */
+function syncFinalPreview(): void {
+  easyPreviewStage.classList.toggle('is-portrait', selectedEasyFormat === 'portrait');
+  easyPreviewStage.classList.toggle('is-landscape', selectedEasyFormat === 'landscape');
+
+  const liveIds = new Set(clips.map((c) => c.id));
+  finalPreview.urls.forEach((url, id) => {
+    if (!liveIds.has(id)) {
+      URL.revokeObjectURL(url);
+      finalPreview.urls.delete(id);
+    }
+  });
+
+  const signature = finalPreviewSignature();
+  if (signature !== finalPreview.signature) {
+    const wasPlaying = finalPreview.playing;
+    stopFinalPreview();
+    finalPreview.signature = signature;
+    finalPreview.segments = buildPreviewSequence(clips);
+    finalPreview.failedClipIds.clear();
+    easyPreviewNote.hidden = true;
+    easyPreviewSegments.innerHTML = finalPreview.segments
+      .map(
+        (s) =>
+          `<span class="easy-preview-seg" style="flex-grow:${Math.max(1, s.duration)}"><span class="easy-preview-seg-fill"></span></span>`,
+      )
+      .join('');
+    if (wasPlaying && currentUiMode === 'simple' && easyScreen === 'merge' && !isBusy) {
+      // Queue changed under a playing preview (rare): restart cleanly.
+      restartFinalPreview();
+      return;
+    }
+  }
+  if (!finalPreview.started) {
+    easyPreviewPoster.innerHTML = clips.length ? thumbHtml(clips[0]) : THUMB_PLACEHOLDER;
+  }
+  if (isBusy && finalPreview.playing) stopFinalPreview();
+  updateFinalPreviewUI();
+}
+
+easyPreviewStage.addEventListener('click', toggleFinalPreview);
+easyPreviewRestartBtn.addEventListener('click', restartFinalPreview);
+easyPreviewVideo.addEventListener('playing', () => {
+  finalPreview.loading = false;
+  easyPreviewStage.classList.add('has-frame');
+  if (finalPreview.playing) startFinalPreviewRaf();
+});
+easyPreviewVideo.addEventListener('ended', () => {
+  if (finalPreview.playing && !finalPreview.loading) advanceFinalPreview();
+});
+easyPreviewVideo.addEventListener('timeupdate', () => {
+  if (finalPreview.playing && !finalPreview.loading) updateFinalPreviewProgress();
+});
+
 /**
  * Keep every Easy screen in sync with the queue: format cards, Add-screen
  * thumbnails + Next, Edit Next, Merge summary + Back, all from renderQueue.
@@ -1497,6 +1875,15 @@ function updateEasyWizard(totalDur: number): void {
     btn.disabled = isBusy;
   }
   formatNextBtn.disabled = isBusy;
+
+  // Top format switchers (Add / Edit / Preview; the focused editor's is
+  // rebuilt with its header and already carries the current state).
+  document.querySelectorAll<HTMLButtonElement>('[data-easy-format]').forEach((btn) => {
+    const on = btn.dataset.easyFormat === selectedEasyFormat;
+    btn.classList.toggle('is-selected', on);
+    btn.setAttribute('aria-pressed', String(on));
+    btn.disabled = isBusy;
+  });
 
   // Add screen: thumbnails of what's in, big add tile handled by CSS order.
   easyAddGrid.innerHTML = clips
@@ -1558,8 +1945,9 @@ function updateEasyWizard(totalDur: number): void {
       ${clips.length >= 1 ? `<span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>${escapeHtml(estimateOutputBytes().label)}</span>` : ''}
     </div>`;
   mergeBackBtn.disabled = isBusy;
+  syncFinalPreview();
   const mergeTitleText = easyMergeTitle.querySelector('span');
-  if (mergeTitleText) mergeTitleText.textContent = clips.length === 1 ? 'Make my video' : 'Merge';
+  if (mergeTitleText) mergeTitleText.textContent = 'Preview';
   easyMergeSummary.setAttribute('aria-label', clips.length === 1 ? 'Your video' : 'Videos to merge');
   if (currentUiMode === 'simple') {
     const mixLabel = mixBtn.querySelector('span');
@@ -1998,6 +2386,7 @@ function renderQueue(): void {
       const headHtml = isFocused
         ? `<div class="editor-head">
              <span class="editor-title" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
+             ${formatSwitchHtml()}
              <button type="button" class="easy-done-btn" ${dis} title="Done editing">${ICONS.checkMark}<span>Done</span></button>
            </div>`
         : '';
@@ -2577,7 +2966,7 @@ addOutroBtn.addEventListener('click', () => void openPicker('outro'));
 
 /* Easy wizard navigation */
 function selectEasyFormat(format: EasyFormat): void {
-  if (isBusy) return;
+  if (isBusy || format === selectedEasyFormat) return;
   selectedEasyFormat = format;
   try {
     localStorage.setItem(EASY_FORMAT_KEY, format);
@@ -2585,10 +2974,26 @@ function selectEasyFormat(format: EasyFormat): void {
     // choice just isn't remembered
   }
   snapCache.clear();
-  renderQueue();
+  if (focusedClipId) {
+    // Mid-edit switch: patch the wizard chrome, plan and preview framing in
+    // place. A queue re-render would rebuild the editor and make it jump.
+    updateEasyWizard(clips.reduce((acc, clip) => acc + clipTrimmedDuration(clip), 0));
+    updateEstimateUI();
+  } else {
+    renderQueue();
+  }
 }
 formatPortraitBtn.addEventListener('click', () => selectEasyFormat('portrait'));
 formatLandscapeBtn.addEventListener('click', () => selectEasyFormat('landscape'));
+// Top switchers on Add / Edit / Preview (static slots) and in the focused
+// editor header (rebuilt per clip) all share one delegated handler.
+document.querySelectorAll<HTMLElement>('.easy-format-switch-slot').forEach((slot) => {
+  slot.innerHTML = formatSwitchHtml();
+});
+document.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-easy-format]');
+  if (btn?.dataset.easyFormat) selectEasyFormat(btn.dataset.easyFormat as EasyFormat);
+});
 formatNextBtn.addEventListener('click', () => setEasyScreen('add'));
 easyAddBtn.addEventListener('click', () => void openPicker('append'));
 addBackBtn.addEventListener('click', () => setEasyScreen('format'));
@@ -2832,6 +3237,7 @@ mixBtn.addEventListener('click', async () => {
   lastTrackedProgress = null;
   cancelCaptionJob(true);
   audioPreview.stop();
+  stopFinalPreview();
   isBusy = true;
   renderQueue();
   await acquireWakeLock();

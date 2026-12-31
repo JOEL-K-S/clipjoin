@@ -166,15 +166,19 @@
     <h2 id="easyFormatTitle" class="easy-title" tabindex="-1">Join your videos</h2>
     <div class="format-cards" role="radiogroup" aria-label="Video shape">
       <button type="button" class="format-card format-portrait" id="formatPortraitBtn" role="radio" aria-checked="false" data-format="portrait">
-        <span class="format-shape format-shape-portrait" aria-hidden="true">
-          <span class="format-play"></span>
+        <span class="format-shape-wrap" aria-hidden="true">
+          <span class="format-shape format-shape-portrait">
+            <span class="format-play"></span>
+          </span>
         </span>
         <span class="format-name">Portrait</span>
         <span class="format-size">9:16</span>
       </button>
       <button type="button" class="format-card format-landscape" id="formatLandscapeBtn" role="radio" aria-checked="true" data-format="landscape">
-        <span class="format-shape format-shape-landscape" aria-hidden="true">
-          <span class="format-play"></span>
+        <span class="format-shape-wrap" aria-hidden="true">
+          <span class="format-shape format-shape-landscape">
+            <span class="format-play"></span>
+          </span>
         </span>
         <span class="format-name">Landscape</span>
         <span class="format-size">16:9</span>
@@ -197,6 +201,7 @@
       <svg class="sf easy-title-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/></svg>
       <span>Add videos</span>
     </h2>
+    <div class="easy-format-bar"><div class="easy-format-switch-slot"></div></div>
     <div id="easyRestoreSlot"></div>
     <button type="button" class="easy-add-zone" id="easyAddBtn">
       <span class="easy-add-plus" aria-hidden="true">
@@ -226,6 +231,7 @@
           <svg class="sf easy-title-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="6.5" r="2.2"/><circle cx="6" cy="13.5" r="2.2"/><path d="M8 7.5 16 14M8 12.5 16 6"/></svg>
           <span>Edit</span>
         </h2>
+        <div class="easy-format-bar"><div class="easy-format-switch-slot"></div></div>
       </div>
       <div class="panel-head">
         <div>
@@ -338,8 +344,27 @@
       <div class="easy-screen-head easy-only">
         <h2 class="easy-title easy-title-row" id="easyMergeTitle" tabindex="-1">
           <svg class="sf easy-title-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/><path d="m10.5 9.5 4 2.5-4 2.5v-5Z" fill="currentColor" stroke="none"/></svg>
-          <span>Merge</span>
+          <span>Preview</span>
         </h2>
+        <div class="easy-format-bar"><div class="easy-format-switch-slot"></div></div>
+      </div>
+      <div class="easy-preview easy-only" id="easyPreview">
+        <div class="easy-preview-stage is-landscape" id="easyPreviewStage">
+          <video id="easyPreviewVideo" playsinline preload="metadata" aria-label="Preview of your finished video"></video>
+          <div class="easy-preview-poster" id="easyPreviewPoster" aria-hidden="true"></div>
+          <div class="easy-preview-segments" id="easyPreviewSegments" aria-hidden="true"></div>
+          <button type="button" class="easy-preview-play" id="easyPreviewPlayBtn" aria-label="Play preview" title="Play preview">
+            <svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 4.8v10.4L15.5 10 6.5 4.8Z" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <p class="easy-preview-note" id="easyPreviewNote" role="status" hidden></p>
+        </div>
+        <div class="easy-preview-bar">
+          <button type="button" class="easy-preview-restart" id="easyPreviewRestartBtn" aria-label="Restart preview" title="Restart preview" disabled>
+            <svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.2 8.2A6.2 6.2 0 1 1 3.8 12"/><path d="M3.6 3.8v4.6h4.6"/></svg>
+          </button>
+          <span class="easy-preview-time" id="easyPreviewTime">00:00:00 / 00:00:00</span>
+          <span class="easy-preview-clip" id="easyPreviewClip"></span>
+        </div>
       </div>
       <div class="easy-merge-summary easy-only" id="easyMergeSummary" aria-label="Videos to merge"></div>
       <div class="panel-head compact adv-only">
