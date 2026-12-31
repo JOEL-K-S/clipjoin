@@ -11,7 +11,7 @@ import type { ClipMetadata } from '../types';
  */
 
 type CodecFields = Pick<ClipMetadata, 'audioCodec' | 'audioCodecString'>;
-type DecodeFields = Pick<ClipMetadata, 'hasAudio' | 'canDecodeAudio' | 'canDecodeVideo'>;
+type DecodeFields = Pick<ClipMetadata, 'hasAudio' | 'canDecodeAudio' | 'canDecodeVideo' | 'width'>;
 
 /** Raw codec identifier as probed, preferring the parameter string (ec-3…). */
 export function rawAudioCodec(clip: CodecFields): string {
@@ -63,9 +63,10 @@ export function needsAudioFix(clip: DecodeFields): boolean {
   return clip.hasAudio && !clip.canDecodeAudio;
 }
 
-/** True when either stream needs the FFmpeg conversion to be usable. */
+/** True when either stream needs the FFmpeg conversion to be usable.
+ * Pure audio files have no video stream, so only their audio can block. */
 export function needsDecodeFix(clip: DecodeFields): boolean {
-  return needsAudioFix(clip) || !clip.canDecodeVideo;
+  return needsAudioFix(clip) || (Boolean(clip.width) && !clip.canDecodeVideo);
 }
 
 /**

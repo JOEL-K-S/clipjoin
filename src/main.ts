@@ -40,6 +40,14 @@ import {
   type PlanOptions,
 } from './engine/preflight';
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
+import {
+  audioOnlyChannels,
+  chooseAudioOnlySpec,
+  estimateAudioOnlyBytes,
+  hasAnyAudio,
+  isAudioFileName,
+  withAudioExtension,
+} from './engine/audioOnly';
 import { analyzeCompatibility, probeVideoFile as probeVideoHeaders } from './probe';
 import {
   FALLBACK_DOWNLOAD_MB,
@@ -99,6 +107,9 @@ import {
   clearBtn,
   compatBanner,
   containerSegmented,
+  outputKindSegmented,
+  outputKindHint,
+  estimateLabel,
   downloadFallbackBtn,
   dropOverlay,
   estimateRow,
@@ -183,8 +194,9 @@ import {
   resumeLocateBtn,
   resumeSkipBtn,
   resumeLocateNewBtn,
-  formatPortraitBtn,
-  formatLandscapeBtn,
+  modeVideoBtn,
+  modeAudioBtn,
+  modeStartNote,
   formatAnnouncer,
   easyAddBtn,
   easyAddGrid,
@@ -197,6 +209,8 @@ import {
   editNextHint,
   mergeBackBtn,
   easyMergeSummary,
+  easyOutputSwitch,
+  easyOutputNote,
   easyPreviewStage,
   easyPreviewVideo,
   easyPreviewPoster,
@@ -213,12 +227,15 @@ import {
 } from './ui/dom';
 import {
   easyFormatDimensions,
+  guessEasyFormat,
   resolveEasyFormat,
   resolveExportConfig,
   resolveInitialUiMode,
+  resolveOutputKind,
   shouldPromptAdvanced,
   type AdvancedExportState,
   type EasyFormat,
+  type OutputKind,
   type UiMode,
 } from './ui/viewMode';
 import { updateEnvironmentBadges } from './ui/environment';
@@ -338,6 +355,50 @@ let selectedEasyFormat: EasyFormat = (() => {
 })();
 
 /**
+ * Video vs audio-only output. Chosen at the end (Preview screen in Easy,
+ * Export settings in Advanced) — the add/trim journey is the same either
+ * way, and most people only decide once they see the finished sequence.
+ */
+const OUTPUT_KIND_KEY = 'cj-output-kind';
+let selectedOutputKind: OutputKind = (() => {
+  try {
+    return resolveOutputKind(localStorage.getItem(OUTPUT_KIND_KEY));
+  } catch {
+    return resolveOutputKind(null);
+  }
+})();
+
+function audioOnlySelected(): boolean {
+  return selectedOutputKind === 'audio';
+}
+
+/**
+ * Smart shape default: until the user picks Portrait/Landscape themselves
+ * in this project, the first video clip decides (tall -> Portrait). Any
+ * manual switch sets this and stops the guessing. Reset for a new project;
+ * a resumed project keeps its saved shape, so it counts as chosen.
+ */
+let formatManuallyChosen = false;
+
+/** Pure audio files (no picture track) — they can never become a video. */
+function hasPureAudioClips(): boolean {
+  return clips.some((c) => !c.width && !c.height);
+}
+
+function setOutputKind(kind: OutputKind): void {
+  if (isBusy || kind === selectedOutputKind) return;
+  selectedOutputKind = kind;
+  try {
+    localStorage.setItem(OUTPUT_KIND_KEY, kind);
+  } catch {
+    // choice just isn't remembered
+  }
+  snapCache.clear();
+  renderQueue();
+  scheduleProjectSave();
+}
+
+/**
  * Compact Portrait/Landscape switcher shown at the top of Add / Edit /
  * Preview and inside the focused editor header, so the shape can be
  * changed mid-flow without going back to the first screen.
@@ -369,13 +430,14 @@ function activeExportConfig(): AdvancedExportState {
       embedCaptions: embedCaptionsInput.checked,
     },
     selectedEasyFormat,
+    selectedOutputKind,
   );
 }
 
 /** Exact output size promised by the active config, or undefined in Advanced. */
 function activeExactResolution(): { width: number; height: number } | undefined {
   const cfg = activeExportConfig();
-  if (!cfg.forceExactResolution) return undefined;
+  if (!cfg.forceExactResolution || cfg.audioOnly) return undefined;
   return exactResolutionForTarget(cfg.targetResolution) ?? easyFormatDimensions(selectedEasyFormat);
 }
 
@@ -469,7 +531,14 @@ function applyUiMode(mode: UiMode, persist = false): void {
   });
   const mixLabel = mixBtn.querySelector('span');
   if (mixLabel) {
-    mixLabel.textContent = mode === 'simple' ? 'Merge' : 'Mix & Save Video…';
+    mixLabel.textContent =
+      mode === 'simple'
+        ? audioOnlySelected()
+          ? 'Make audio'
+          : 'Merge'
+        : audioOnlySelected()
+          ? 'Mix & Save Audio…'
+          : 'Mix & Save Video…';
   }
   if (persist) {
     try {
@@ -669,7 +738,7 @@ function setupSegmented<T extends string>(container: HTMLElement, onChange: (val
 }
 
 function setSegmentedDisabled(disabled: boolean): void {
-  [uiModeSegmented, modeSegmented, containerSegmented, resSegmented, fpsSegmented, qualitySegmented].forEach(
+  [uiModeSegmented, modeSegmented, containerSegmented, outputKindSegmented, resSegmented, fpsSegmented, qualitySegmented].forEach(
     (group) => {
       group.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
         b.disabled = disabled;
@@ -699,7 +768,9 @@ function outputFileName(): string {
       date: new Date(),
       clips: clips.length,
     },
-    cfg.container,
+    // Audio-only names carry the audio extension; the export flow swaps in
+    // .ogg if this browser turns out to lack an AAC encoder.
+    cfg.audioOnly ? 'm4a' : cfg.container,
   );
 }
 
@@ -1132,6 +1203,24 @@ async function appendPendingFiles(
   const probed: ClipMetadata[] = [];
   const failures: string[] = [];
   const convertible: PendingInputFile[] = [];
+  const wasEmpty = clips.length === 0;
+
+  // Advanced is a video queue; pure audio files belong to Easy's Audio mode.
+  if (currentUiMode === 'advanced') {
+    const audioItems = items.filter((i) => isAudioFileName(i.file.name, i.file.type));
+    if (audioItems.length) {
+      failures.push(
+        ...audioItems.map(
+          (i) => `${i.file.name}: audio files work in Easy mode's Audio journey, not Advanced.`,
+        ),
+      );
+      items = items.filter((i) => !audioItems.includes(i));
+      if (!items.length) {
+        alert(`Some files need attention:\n${failures.join('\n')}`);
+        return;
+      }
+    }
+  }
 
   compatBanner.className = 'callout easy-alert';
   compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Inspecting headers for ${items.length} file(s)…</div>`;
@@ -1185,6 +1274,37 @@ async function appendPendingFiles(
   } else {
     clips = [...clips, ...probed];
   }
+
+  // An audio file in Easy means this is an Audio project (it has no picture
+  // to export as video), whatever card was tapped at the start.
+  if (
+    currentUiMode === 'simple' &&
+    !audioOnlySelected() &&
+    probed.some((c) => !c.width && !c.height)
+  ) {
+    selectedOutputKind = 'audio';
+    try {
+      localStorage.setItem(OUTPUT_KIND_KEY, 'audio');
+    } catch {
+      // choice just isn't remembered
+    }
+  }
+
+  // Smart shape: first video clip of a fresh Video project sets Portrait/
+  // Landscape unless the user already picked a shape themselves.
+  if (wasEmpty && !formatManuallyChosen && !audioOnlySelected()) {
+    const firstVideo = clips.find((c) => c.width && c.height);
+    const guessed = firstVideo ? guessEasyFormat(firstVideo.width!, firstVideo.height!) : null;
+    if (guessed && guessed !== selectedEasyFormat) {
+      selectedEasyFormat = guessed;
+      try {
+        localStorage.setItem(EASY_FORMAT_KEY, guessed);
+      } catch {
+        // choice just isn't remembered
+      }
+    }
+  }
+
   recomputeAndRender();
   if (currentUiMode === 'simple' && easyScreen === 'format' && clips.length > 0) {
     setEasyScreen('add');
@@ -1255,6 +1375,11 @@ function handleWorkerOutboundTelemetry(msg: Extract<WorkerOutboundMessage, { typ
 
 function estimateOutputBytes(): { bytes: number; label: string } {
   const cfg = activeExportConfig();
+  if (cfg.audioOnly) {
+    const totalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
+    const bytes = estimateAudioOnlyBytes(totalDur, audioOnlyChannels(clips));
+    return { bytes, label: `~${fmtSize(bytes)} (Audio)` };
+  }
   const willReencode =
     cfg.mode === 'reencode' ||
     (cfg.mode === 'auto' &&
@@ -1302,6 +1427,9 @@ function updateEstimateUI(): void {
     return;
   }
   estimateRow.style.display = 'flex';
+  estimateLabel.textContent = audioOnlySelected()
+    ? 'Finished audio size (approx.)'
+    : 'Finished video size (approx.)';
   estimateVal.textContent = estimateOutputBytes().label;
   updatePlanBadge();
   updateNamePreview();
@@ -1318,6 +1446,11 @@ function updatePlanBadge(): void {
   planBadge.classList.toggle('is-reencode', plan.kind === 'reencode');
   planBadge.classList.toggle('is-audio', plan.kind === 'audio');
   if (currentUiMode === 'simple') {
+    if (audioOnlySelected()) {
+      planLabel.textContent = 'Ready — audio only, small file';
+      planDetail.textContent = 'Just the sound of your trimmed sequence, as an M4A audio file.';
+      return;
+    }
     planLabel.textContent =
       plan.kind === 'lossless'
         ? clips.length === 1
@@ -1361,7 +1494,7 @@ function updateTrimStatus(clip: ClipMetadata, starts: number[] | null): void {
  * Computed in the background from the file index; re-renders the queue once known.
  */
 function losslessStartsFor(clip: ClipMetadata): number[] | null {
-  if (!compat || clips.length < 1) return null;
+  if (!compat || clips.length < 1 || audioOnlySelected()) return null;
   // Audio-only re-encode still copies video packets, so the keyframe snap applies.
   if (describeExportPlan(activeExportConfig().mode, compat, planOptions()).kind === 'reencode') return null;
   if (!isClipTrimmed(clip)) return null;
@@ -1814,7 +1947,11 @@ function pruneThumbnails(): void {
 const THUMB_PLACEHOLDER =
   '<span class="easy-thumb-fallback" aria-hidden="true"><svg class="sf" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10.5 9.5 4 2.5-4 2.5v-5Z" fill="currentColor" stroke="none"/></svg></span>';
 
+const AUDIO_THUMB =
+  '<span class="easy-thumb-fallback is-audio" aria-hidden="true"><svg class="sf" viewBox="0 0 24 24"><path d="M9 18.5V6l10-2v11.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg></span>';
+
 function thumbHtml(clip: ClipMetadata): string {
+  if (!clip.width && !clip.height) return AUDIO_THUMB;
   const url = thumbnailFor(clip);
   return url ? `<img class="easy-thumb-img" src="${url}" alt="" />` : THUMB_PLACEHOLDER;
 }
@@ -2118,6 +2255,13 @@ function stopFinalPreview(): void {
 function syncFinalPreview(): void {
   easyPreviewStage.classList.toggle('is-portrait', selectedEasyFormat === 'portrait');
   easyPreviewStage.classList.toggle('is-landscape', selectedEasyFormat === 'landscape');
+  // Audio only: the stage becomes an audio player (music artwork over the
+  // still-playing sequence); the video element keeps providing the sound.
+  easyPreviewStage.classList.toggle('is-audio-only', audioOnlySelected());
+  easyPreviewVideo.setAttribute(
+    'aria-label',
+    audioOnlySelected() ? 'Preview of your finished audio' : 'Preview of your finished video',
+  );
 
   const liveIds = new Set(clips.map((c) => c.id));
   finalPreview.urls.forEach((url, id) => {
@@ -2176,23 +2320,78 @@ function updateEasyWizard(totalDur: number): void {
   pruneThumbnails();
   const ready = clips.length >= 1 && !isBusy;
 
-  for (const [btn, format] of [
-    [formatPortraitBtn, 'portrait'],
-    [formatLandscapeBtn, 'landscape'],
+  // Start page: Video vs Audio, last-used mode enlarged.
+  for (const [btn, kind] of [
+    [modeVideoBtn, 'video'],
+    [modeAudioBtn, 'audio'],
   ] as const) {
-    const on = selectedEasyFormat === format;
+    const on = selectedOutputKind === kind;
     btn.classList.toggle('is-selected', on);
     btn.setAttribute('aria-checked', String(on));
     btn.disabled = isBusy;
   }
+  const addTitleSpan = easyAddTitle.querySelector('span');
+  if (addTitleSpan) addTitleSpan.textContent = audioOnlySelected() ? 'Add media' : 'Add videos';
+
+  // No sound anywhere: audio-only has nothing to export, so fall back to
+  // Video (in place, no re-render) and say why under the switch.
+  const queueHasAudio = hasAnyAudio(clips);
+  if (audioOnlySelected() && clips.length > 0 && !queueHasAudio) {
+    selectedOutputKind = 'video';
+    try {
+      localStorage.setItem(OUTPUT_KIND_KEY, 'video');
+    } catch {
+      // choice just isn't remembered
+    }
+  }
+
+  // Video | Audio only switch on the Preview screen. Pure audio files have
+  // no picture to export, so Video is disabled while any are in the queue.
+  const pureAudio = hasPureAudioClips();
+  easyOutputSwitch.querySelectorAll<HTMLButtonElement>('[data-output-kind]').forEach((btn) => {
+    const kind = btn.dataset.outputKind as OutputKind;
+    const on = kind === selectedOutputKind;
+    btn.classList.toggle('is-selected', on);
+    btn.setAttribute('aria-checked', String(on));
+    btn.disabled =
+      isBusy ||
+      (kind === 'audio' && clips.length > 0 && !queueHasAudio) ||
+      (kind === 'video' && pureAudio);
+  });
+  easyOutputNote.hidden = !(clips.length > 0 && (!queueHasAudio || pureAudio));
+  easyOutputNote.textContent = pureAudio
+    ? 'Audio files have no picture, so this project stays audio.'
+    : 'These videos have no sound.';
+  outputKindSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((btn) => {
+    const on = btn.dataset.value === selectedOutputKind;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-checked', String(on));
+    btn.disabled =
+      isBusy ||
+      (btn.dataset.value === 'audio' && clips.length > 0 && !queueHasAudio) ||
+      (btn.dataset.value === 'video' && pureAudio);
+  });
+  outputKindHint.textContent = pureAudio
+    ? 'This queue contains audio files with no picture, so output stays audio-only.'
+    : clips.length > 0 && !queueHasAudio
+      ? 'These videos have no sound, so audio-only export is unavailable.'
+      : "Audio only exports just the sound of the trimmed sequence as an M4A file (OGG where AAC encoding is unavailable). Shape, container and resolution don't apply.";
 
   // Top format switchers (Add / Edit / Preview; the focused editor's is
   // rebuilt with its header and already carries the current state).
+  // Shape is meaningless for audio, so the switch dims in place (same
+  // geometry, no layout jump) instead of disappearing.
   document.querySelectorAll<HTMLButtonElement>('[data-easy-format]').forEach((btn) => {
     const on = btn.dataset.easyFormat === selectedEasyFormat;
     btn.classList.toggle('is-selected', on);
     btn.setAttribute('aria-pressed', String(on));
-    btn.disabled = isBusy;
+    btn.disabled = isBusy || audioOnlySelected();
+    btn.title = audioOnlySelected()
+      ? 'Shape only applies to video'
+      : `${btn.dataset.easyFormat === 'portrait' ? 'Portrait' : 'Landscape'} ${btn.dataset.easyFormat === 'portrait' ? '9:16' : '16:9'}`;
+  });
+  document.querySelectorAll<HTMLElement>('.easy-format-switch').forEach((el) => {
+    el.classList.toggle('is-dimmed', audioOnlySelected());
   });
 
   // Add screen: thumbnails of what's in, big add tile handled by CSS order.
@@ -2204,6 +2403,7 @@ function updateEasyWizard(totalDur: number): void {
           ${thumbHtml(c)}
           <span class="easy-thumb-order">${i + 1}</span>
           ${needsDecodeFix(c) ? `<span class="easy-thumb-audio-fix" title="${escapeHtml(decodeFixIssue(c))} — convert on this device so preview and export work">${needsAudioFix(c) ? audioFixBadgeLabel(c) : 'Convert'}</span>` : ''}
+          ${audioOnlySelected() && !c.hasAudio ? '<span class="easy-thumb-audio-fix is-silent" title="This video has no sound; it will contribute silence">No sound</span>' : ''}
           <span class="easy-thumb-dur">${fmtDuration(clipTrimmedDuration(c))}</span>
         </button>
         <button type="button" class="easy-thumb-remove" data-remove="${i}" ${isBusy ? 'disabled' : ''} title="Remove" aria-label="Remove ${escapeHtml(c.name)}">${ICONS.close}</button>
@@ -2248,10 +2448,17 @@ function updateEasyWizard(totalDur: number): void {
   easyMergeSummary.innerHTML = `
     <div class="easy-merge-strip">${chips || THUMB_PLACEHOLDER}</div>
     <div class="easy-merge-meta">
-      <span class="easy-meta-pill is-format-${selectedEasyFormat}">
+      ${
+        audioOnlySelected()
+          ? `<span class="easy-meta-pill is-audio-only">
+        <svg class="sf" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5V6l10-2v11.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>
+        Audio only · M4A
+      </span>`
+          : `<span class="easy-meta-pill is-format-${selectedEasyFormat}">
         <span class="format-shape-mini format-shape-mini-${selectedEasyFormat}" aria-hidden="true"></span>
         ${selectedEasyFormat === 'portrait' ? 'Portrait' : 'Landscape'} ${dims.width}×${dims.height}
-      </span>
+      </span>`
+      }
       <span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v4l2.5 2"/></svg>${fmtDuration(totalDur)}</span>
       ${clips.length >= 1 ? `<span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>${escapeHtml(estimateOutputBytes().label)}</span>` : ''}
     </div>`;
@@ -2259,10 +2466,23 @@ function updateEasyWizard(totalDur: number): void {
   syncFinalPreview();
   const mergeTitleText = easyMergeTitle.querySelector('span');
   if (mergeTitleText) mergeTitleText.textContent = 'Preview';
-  easyMergeSummary.setAttribute('aria-label', clips.length === 1 ? 'Your video' : 'Videos to merge');
+  easyMergeSummary.setAttribute(
+    'aria-label',
+    audioOnlySelected()
+      ? 'Audio to export'
+      : clips.length === 1
+        ? 'Your video'
+        : 'Videos to merge',
+  );
   if (currentUiMode === 'simple') {
     const mixLabel = mixBtn.querySelector('span');
-    if (mixLabel) mixLabel.textContent = clips.length === 1 ? 'Make my video' : 'Merge';
+    if (mixLabel) {
+      mixLabel.textContent = audioOnlySelected()
+        ? 'Make audio'
+        : clips.length === 1
+          ? 'Make my video'
+          : 'Merge';
+    }
   }
 }
 
@@ -2299,6 +2519,9 @@ function renderQueue(): void {
     if (clips.length < 1) {
       compatBanner.className = 'callout';
       compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add a video</div>`;
+    } else if (audioOnlySelected()) {
+      compatBanner.className = 'callout ok';
+      compatBanner.innerHTML = `${ICONS.check}<div class="callout-body">Ready — audio only</div>`;
     } else if (exactMatch && (compat?.canPacketCopy || (compat?.inbandVideoOk && compat?.audioMatches))) {
       compatBanner.className = 'callout ok';
       compatBanner.innerHTML = `${ICONS.check}<div class="callout-body">Ready — no quality loss</div>`;
@@ -2309,6 +2532,11 @@ function renderQueue(): void {
   } else if (clips.length < 1) {
     compatBanner.className = 'callout';
     compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add a video to trim and export it on its own, or add an <strong>Intro</strong>, your <strong>Main</strong> video, and an <strong>Outro</strong> to join them.</div>`;
+  } else if (audioOnlySelected()) {
+    compatBanner.className = hasAnyAudio(clips) ? 'callout ok' : 'callout warn';
+    compatBanner.innerHTML = hasAnyAudio(clips)
+      ? `${ICONS.check}<div class="callout-body"><strong>Audio only.</strong> Just the sound of the trimmed sequence, re-encoded to M4A (OGG where AAC encoding is unavailable), with per-clip gain and loudness settings applied.</div>`
+      : `${ICONS.warn}<div class="callout-body"><strong>These videos have no sound.</strong> Switch Output back to Video to export.</div>`;
   } else if (clips.length === 1) {
     compatBanner.className = 'callout ok';
     compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>Single video ready.</strong> Trim it, adjust the audio, then export — or add more videos to join them.</div>`;
@@ -2348,7 +2576,7 @@ function renderQueue(): void {
       compatBanner.innerHTML =
         `${ICONS.warn}<div class="callout-body"><strong>Audio needs converting first.</strong><br>${names}<br>` +
         `Tap the <strong>${audioFixBadgeLabel(blockers[0])} · Fix</strong> badge on the clip, or press ` +
-        `${currentUiMode === 'simple' ? 'Merge' : 'Mix'} and convert then — the video stays untouched.</div>`;
+        `${currentUiMode === 'simple' ? (audioOnlySelected() ? 'Make audio' : 'Merge') : 'Mix'} and convert then — the video stays untouched.</div>`;
     }
   }
 
@@ -2632,7 +2860,7 @@ function renderQueue(): void {
         </div>
         <div class="clip-specs">
           <span class="clip-spec-dur">${durSpec}</span>
-          <span>${c.width ?? '?'}×${c.height ?? '?'}</span>
+          <span>${c.width && c.height ? `${c.width}×${c.height}` : '♪ Audio'}</span>
           <span class="adv-only">${codecTxt}${c.fps ? ` · ${c.fps} fps` : ''}</span>
           <span class="adv-only">${audioTxt}</span>
           <span>${fmtSize(c.sizeBytes)}</span>
@@ -2727,9 +2955,10 @@ function renderQueue(): void {
              <button type="button" class="easy-done-btn" ${dis} title="Done editing">${ICONS.checkMark}<span>Done</span></button>
            </div>`
         : '';
+      const isAudioClip = !c.width && !c.height;
       const stageHtml = `
-          <div class="trim-preview-stage" style="--clip-aspect: ${aspect}; aspect-ratio: ${aspect};">
-            <div class="trim-poster">${thumbHtml(c)}</div>
+          <div class="trim-preview-stage${isAudioClip ? ' is-audio-clip' : ''}" style="--clip-aspect: ${aspect}; aspect-ratio: ${aspect};">
+            <div class="trim-poster">${thumbHtml(c)}${isAudioClip ? '<span class="easy-preview-bars editor-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>' : ''}</div>
             <button type="button" class="trim-preview-big" ${dis} title="Play preview" aria-label="Play preview">${ICONS.play}</button>
             <span class="trim-preview-err" role="alert"></span>
           </div>`;
@@ -3185,6 +3414,7 @@ function planOptions(): PlanOptions {
     fadeSec: cfg.fadeSec,
     inbandHeaders: cfg.inbandHeaders,
     container: cfg.container,
+    audioOnly: cfg.audioOnly,
     exactResolution: exact
       ? { ...exact, allClipsMatch: clipsMatchExactSize(clips, exact.width, exact.height) }
       : undefined,
@@ -3276,9 +3506,10 @@ async function openPicker(position: 'intro' | 'append' | 'outro'): Promise<void>
         multiple: true,
         types: [
           {
-            description: 'Video Files',
+            description: 'Video & Audio Files',
             accept: {
               'video/*': ['.mp4', '.mkv', '.mov', '.webm', '.m4v'],
+              'audio/*': ['.mp3', '.m4a', '.aac', '.wav', '.ogg', '.opus', '.flac'],
             },
           },
         ],
@@ -3306,7 +3537,9 @@ addOutroBtn.addEventListener('click', () => void openPicker('outro'));
 
 /* Easy wizard navigation */
 function selectEasyFormat(format: EasyFormat): void {
-  if (isBusy || format === selectedEasyFormat) return;
+  if (isBusy) return;
+  formatManuallyChosen = true;
+  if (format === selectedEasyFormat) return;
   selectedEasyFormat = format;
   try {
     localStorage.setItem(EASY_FORMAT_KEY, format);
@@ -3325,17 +3558,28 @@ function selectEasyFormat(format: EasyFormat): void {
   scheduleProjectSave();
 }
 /**
- * First screen has no Next button: tapping a shape selects it and continues
- * to Add on its own. A short beat lets the zoom (selected grows, other
- * shrinks) be felt before advancing; reduced-motion advances almost at
- * once. Extra taps during the beat are ignored, so navigation fires once.
- * Tapping the already-selected card continues too (e.g. after Back).
+ * First screen has no Next button: tapping Video or Audio selects it and
+ * continues to Add on its own. A short beat lets the zoom (selected grows,
+ * other shrinks) be felt before advancing; reduced-motion advances almost
+ * at once. Extra taps during the beat are ignored, so navigation fires
+ * once. Tapping the already-selected card continues too (e.g. after Back).
+ * Video clips work in both modes; pure audio files block switching to
+ * Video (they have no picture) with an explanation instead of data loss.
  */
-function chooseEasyFormat(format: EasyFormat): void {
+function chooseStartMode(kind: OutputKind): void {
   if (isBusy || resumeGateOpen || formatAdvanceTimer !== null) return;
   if (currentUiMode !== 'simple' || easyScreen !== 'format') return;
-  selectEasyFormat(format);
-  formatAnnouncer.textContent = `${format === 'portrait' ? 'Portrait' : 'Landscape'} selected. Add your videos.`;
+  if (kind === 'video' && hasPureAudioClips()) {
+    modeStartNote.textContent =
+      'This project has audio files, which have no picture. Remove them first, or stay in Audio.';
+    modeStartNote.hidden = false;
+    formatAnnouncer.textContent = modeStartNote.textContent;
+    return;
+  }
+  modeStartNote.hidden = true;
+  setOutputKind(kind);
+  formatAnnouncer.textContent =
+    kind === 'audio' ? 'Audio selected. Add your media.' : 'Video selected. Add your videos.';
   const beat = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 60 : 450;
   formatAdvanceTimer = setTimeout(() => {
     formatAdvanceTimer = null;
@@ -3344,14 +3588,14 @@ function chooseEasyFormat(format: EasyFormat): void {
     }
   }, beat);
 }
-for (const [btn, format, other] of [
-  [formatPortraitBtn, 'portrait', formatLandscapeBtn],
-  [formatLandscapeBtn, 'landscape', formatPortraitBtn],
+for (const [btn, kind, other] of [
+  [modeVideoBtn, 'video', modeAudioBtn],
+  [modeAudioBtn, 'audio', modeVideoBtn],
 ] as const) {
-  btn.addEventListener('click', () => chooseEasyFormat(format));
+  btn.addEventListener('click', () => chooseStartMode(kind));
   btn.addEventListener('keydown', (e) => {
-    // Arrows only move focus between the two shapes; Enter/Space (native
-    // button click) confirms the focused shape and continues.
+    // Arrows only move focus between the two cards; Enter/Space (native
+    // button click) confirms the focused card and continues.
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
       e.preventDefault();
       other.focus();
@@ -3389,6 +3633,7 @@ clearBtn.addEventListener('click', () => {
   if (isBusy || resumeGateOpen) return;
   sessionCompletedAt = null;
   sessionInterrupted = false;
+  formatManuallyChosen = false;
   cancelCaptionJob(true);
   captionErrors.clear();
   audioPreview.stop();
@@ -3453,13 +3698,17 @@ function updateProgressUI(p: MixProgress): void {
 function finishSuccessUI(usedMode: UsedMode, fileName: string, blob?: Blob, inband = false): void {
   cancelBtn.style.display = 'none';
   const via = inband ? (activeExportConfig().container === 'mkv' ? ' (in-band headers)' : ' (avc3)') : '';
-  jobStatusLabel.textContent = `Completed · ${
-    usedMode === 'copy'
-      ? `Lossless${via}`
-      : usedMode === 'audio'
-        ? `Lossless video${via}, audio re-encoded`
-        : 'Re-encoded'
-  }`;
+  jobStatusLabel.textContent =
+    usedMode === 'audio-only'
+      ? 'Your audio is ready'
+      : `Completed · ${
+          usedMode === 'copy'
+            ? `Lossless${via}`
+            : usedMode === 'audio'
+              ? `Lossless video${via}, audio re-encoded`
+              : 'Re-encoded'
+        }`;
+  downloadFallbackBtn.textContent = usedMode === 'audio-only' ? 'Save Audio' : 'Save File';
 
   if (blob) {
     fallbackDownloadUrl = URL.createObjectURL(blob);
@@ -3539,6 +3788,7 @@ function runMixInWorker(
       inbandHeaders: cfg.inbandHeaders,
       embedCaptions: cfg.embedCaptions,
       exactResolution: activeExactResolution(),
+      audioOnly: cfg.audioOnly,
       saveHandle,
     };
 
@@ -3606,7 +3856,26 @@ mixBtn.addEventListener('click', async () => {
     return;
   }
 
-  const suggestedFileName = outputFileName();
+  // Audio-only: settle AAC (.m4a) vs Opus (.ogg) before naming/saving, so
+  // the save dialog offers the right file type for this browser.
+  let audioSpec: Awaited<ReturnType<typeof chooseAudioOnlySpec>> | null = null;
+  if (cfg.audioOnly) {
+    try {
+      audioSpec = await chooseAudioOnlySpec(jobClips);
+    } catch (err) {
+      progressBox.classList.add('active');
+      jobStatusLabel.textContent = 'Cannot Export';
+      jobStageLabel.textContent = '';
+      jobError.style.display = 'block';
+      jobError.textContent = err instanceof Error ? err.message : String(err);
+      cancelBtn.style.display = 'none';
+      downloadFallbackBtn.style.display = 'none';
+      return;
+    }
+  }
+  const suggestedFileName = audioSpec
+    ? withAudioExtension(outputFileName(), audioSpec.extension)
+    : outputFileName();
 
   let saveHandle: FileSystemFileHandle | null = null;
   if (typeof window.showSaveFilePicker === 'function') {
@@ -3614,9 +3883,14 @@ mixBtn.addEventListener('click', async () => {
       saveHandle = await window.showSaveFilePicker({
         suggestedName: suggestedFileName,
         types: [
-          cfg.container === 'mkv'
-            ? { description: 'Matroska Video', accept: { 'video/x-matroska': ['.mkv'] } }
-            : { description: 'MP4 Video', accept: { 'video/mp4': ['.mp4'] } },
+          audioSpec
+            ? {
+                description: audioSpec.codec === 'opus' ? 'OGG Audio' : 'M4A Audio',
+                accept: { [audioSpec.mimeType]: [`.${audioSpec.extension}`] },
+              }
+            : cfg.container === 'mkv'
+              ? { description: 'Matroska Video', accept: { 'video/x-matroska': ['.mkv'] } }
+              : { description: 'MP4 Video', accept: { 'video/mp4': ['.mp4'] } },
         ],
       });
     } catch (err) {
@@ -3650,7 +3924,11 @@ mixBtn.addEventListener('click', async () => {
   await acquireWakeLock();
 
   progressBox.classList.add('active');
-  jobStatusLabel.textContent = clips.length === 1 ? 'Making your video…' : 'Mixing…';
+  jobStatusLabel.textContent = cfg.audioOnly
+    ? 'Making your audio…'
+    : clips.length === 1
+      ? 'Making your video…'
+      : 'Mixing…';
   chaptersBox.style.display = 'none';
   subtitlesBox.style.display = 'none';
   jobError.style.display = 'none';
@@ -3667,6 +3945,8 @@ mixBtn.addEventListener('click', async () => {
       uiMode: currentUiMode,
       mode: cfg.mode,
       container: cfg.container,
+      audioOnly: Boolean(cfg.audioOnly),
+      audioOnlyCodec: audioSpec?.codec ?? null,
       resolution: cfg.targetResolution,
       fps: cfg.targetFps,
       quality: cfg.quality,
@@ -3742,6 +4022,7 @@ mixBtn.addEventListener('click', async () => {
         inbandHeaders: cfg.inbandHeaders,
         embedCaptions: cfg.embedCaptions,
         exactResolution: activeExactResolution(),
+        audioOnly: cfg.audioOnly,
         writableStream,
         signal: activeAbort.signal,
         onTelemetry: handleMixerTelemetry,
@@ -3760,8 +4041,13 @@ mixBtn.addEventListener('click', async () => {
 
     finishSuccessUI(usedMode, fileName, blob, inbandHeaders);
     markProjectCompleted();
-    showChapters(segments ?? []);
-    showMergedSubtitles(segments ?? [], fileName, Boolean(hasEmbeddedCaptions));
+    if (usedMode === 'audio-only') {
+      chaptersBox.style.display = 'none';
+      subtitlesBox.style.display = 'none';
+    } else {
+      showChapters(segments ?? []);
+      showMergedSubtitles(segments ?? [], fileName, Boolean(hasEmbeddedCaptions));
+    }
     void logEvent({
       event: 'mix_done',
       timings: {
@@ -3878,6 +4164,7 @@ function buildSavedSession(): SavedSession | null {
     savedAt: Date.now(),
     entries: clips.map(toSessionEntry),
     format: selectedEasyFormat,
+    outputKind: selectedOutputKind,
     easyScreen,
     focusedIndex: focusedIndex >= 0 ? focusedIndex : null,
     uiMode: currentUiMode,
@@ -4016,7 +4303,7 @@ resumeGate.addEventListener('keydown', (ev) => {
 
 function screenLabel(screen: EasyScreen): string {
   return screen === 'format'
-    ? 'Shape'
+    ? 'Create'
     : screen === 'add'
       ? 'Add videos'
       : screen === 'edit'
@@ -4037,6 +4324,9 @@ function populateResumeSummary(session: SavedSession): void {
   };
   if (mode === 'advanced') {
     pill('Advanced');
+  } else if (summary.outputKind === 'audio') {
+    pill('♪ Audio only', 'is-audio-only');
+    if (summary.easyScreen) pill(screenLabel(summary.easyScreen));
   } else {
     pill(
       format === 'portrait' ? '▯ Portrait 9:16' : '▭ Landscape 16:9',
@@ -4044,6 +4334,7 @@ function populateResumeSummary(session: SavedSession): void {
     );
     if (summary.easyScreen) pill(screenLabel(summary.easyScreen));
   }
+  if (mode === 'advanced' && summary.outputKind === 'audio') pill('♪ Audio only', 'is-audio-only');
   pill(`${summary.clipCount} video${summary.clipCount === 1 ? '' : 's'}`);
   if (summary.keptDurationSec !== null && summary.keptDurationSec > 0) {
     pill(`Keeping ${fmtDuration(summary.keptDurationSec)}`);
@@ -4133,6 +4424,7 @@ function clearProjectState(): void {
   document.body.dataset.easyFocus = '';
   sessionCompletedAt = null;
   sessionInterrupted = false;
+  formatManuallyChosen = false;
 }
 
 async function startNewProject(): Promise<void> {
@@ -4156,8 +4448,17 @@ async function resumeProject(): Promise<void> {
   if (!session || isBusy || resumeGateState !== 'choice') return;
   if (session.format) {
     selectedEasyFormat = session.format;
+    formatManuallyChosen = true;
     try {
       localStorage.setItem(EASY_FORMAT_KEY, session.format);
+    } catch {
+      // choice just isn't remembered
+    }
+  }
+  if (session.outputKind) {
+    selectedOutputKind = session.outputKind;
+    try {
+      localStorage.setItem(OUTPUT_KIND_KEY, session.outputKind);
     } catch {
       // choice just isn't remembered
     }
@@ -4514,7 +4815,9 @@ async function runBatch(files: File[]): Promise<void> {
               date: new Date(),
               clips: job.clips.length,
             },
-            selectedContainer,
+            audioOnlySelected()
+              ? (await chooseAudioOnlySpec(job.clips)).extension
+              : selectedContainer,
           ),
           taken,
         );
@@ -4540,8 +4843,8 @@ async function runBatch(files: File[]): Promise<void> {
         const result = await runMixInWorker(handle, fileName, () => undefined, job.clips);
         activeWorker?.terminate();
         activeWorker = null;
-        if (!handle && result.blob) downloadBlob(result.blob, fileName);
-        outcomes.push({ name: fileName, ok: true });
+        if (!handle && result.blob) downloadBlob(result.blob, result.fileName);
+        outcomes.push({ name: result.fileName, ok: true });
         void logEvent({
           event: 'batch_item_done',
           timings: {
@@ -4769,6 +5072,18 @@ setupSegmented<TargetFps>(fpsSegmented, (val) => {
 setupSegmented<QualityPreset>(qualitySegmented, (val) => {
   selectedQuality = val;
   updateEstimateUI();
+});
+setupSegmented<OutputKind>(outputKindSegmented, (val) => {
+  setOutputKind(val);
+  const mixLabel = mixBtn.querySelector('span');
+  if (mixLabel && currentUiMode === 'advanced') {
+    mixLabel.textContent = val === 'audio' ? 'Mix & Save Audio…' : 'Mix & Save Video…';
+  }
+});
+easyOutputSwitch.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-output-kind]');
+  if (!btn || btn.disabled) return;
+  setOutputKind(btn.dataset.outputKind as OutputKind);
 });
 
 initGlobalErrorHandlers();

@@ -141,7 +141,7 @@
         </button>
         <button type="button" class="resume-new-link" id="resumeLocateNewBtn">Start a new project instead</button>
       </div>
-      <input id="restoreInput" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.m4v" hidden />
+      <input id="restoreInput" type="file" multiple accept="video/*,audio/*,.mp4,.mkv,.mov,.webm,.m4v,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" hidden />
     </div>
   </div>
 
@@ -226,27 +226,28 @@
   <div id="easyAlertSlot" class="easy-alert-slot easy-only" aria-live="polite"></div>
 
   <section class="easy-screen easy-format easy-only" aria-labelledby="easyFormatTitle">
-    <h2 id="easyFormatTitle" class="easy-title" tabindex="-1">Join your videos</h2>
-    <div class="format-cards" role="radiogroup" aria-label="Video shape">
-      <button type="button" class="format-card format-portrait" id="formatPortraitBtn" role="radio" aria-checked="false" data-format="portrait">
-        <span class="format-shape-wrap" aria-hidden="true">
-          <span class="format-shape format-shape-portrait">
-            <span class="format-play"></span>
-          </span>
-        </span>
-        <span class="format-name">Portrait</span>
-        <span class="format-size">9:16</span>
-      </button>
-      <button type="button" class="format-card format-landscape" id="formatLandscapeBtn" role="radio" aria-checked="true" data-format="landscape">
+    <h2 id="easyFormatTitle" class="easy-title" tabindex="-1">Create</h2>
+    <div class="format-cards" role="radiogroup" aria-label="Make a video or audio">
+      <button type="button" class="format-card mode-video" id="modeVideoBtn" role="radio" aria-checked="true" data-output-kind="video">
         <span class="format-shape-wrap" aria-hidden="true">
           <span class="format-shape format-shape-landscape">
             <span class="format-play"></span>
           </span>
         </span>
-        <span class="format-name">Landscape</span>
-        <span class="format-size">16:9</span>
+        <span class="format-name">Video</span>
+        <span class="format-size">Join &amp; trim</span>
+      </button>
+      <button type="button" class="format-card mode-audio" id="modeAudioBtn" role="radio" aria-checked="false" data-output-kind="audio">
+        <span class="format-shape-wrap" aria-hidden="true">
+          <span class="format-shape format-shape-audio">
+            <svg class="sf mode-music" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5V6l10-2v11.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>
+          </span>
+        </span>
+        <span class="format-name">Audio</span>
+        <span class="format-size">Sound only</span>
       </button>
     </div>
+    <p class="easy-output-note" id="modeStartNote" role="status" hidden></p>
     <p class="easy-privacy">
       <svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>
       <span>On your device only</span>
@@ -318,7 +319,7 @@
         </div>
       </div>
 
-      <input id="fileInput" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.m4v" hidden />
+      <input id="fileInput" type="file" multiple accept="video/*,audio/*,.mp4,.mkv,.mov,.webm,.m4v,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" hidden />
 
       <div class="metrics-strip easy-hide">
         <div class="metric">
@@ -400,6 +401,10 @@
         <div class="easy-preview-stage is-landscape" id="easyPreviewStage">
           <video id="easyPreviewVideo" playsinline preload="metadata" aria-label="Preview of your finished video"></video>
           <div class="easy-preview-poster" id="easyPreviewPoster" aria-hidden="true"></div>
+          <div class="easy-preview-audio-art" aria-hidden="true">
+            <svg class="sf easy-preview-music" viewBox="0 0 24 24"><path d="M9 18.5V6l10-2v11.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>
+            <span class="easy-preview-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          </div>
           <div class="easy-preview-segments" id="easyPreviewSegments" aria-hidden="true"></div>
           <button type="button" class="easy-preview-play" id="easyPreviewPlayBtn" aria-label="Play preview" title="Play preview">
             <svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 4.8v10.4L15.5 10 6.5 4.8Z" fill="currentColor" stroke="none"/></svg>
@@ -414,9 +419,31 @@
           <span class="easy-preview-clip" id="easyPreviewClip"></span>
         </div>
       </div>
+      <div class="easy-output easy-only">
+        <div class="easy-output-switch" id="easyOutputSwitch" role="radiogroup" aria-label="Make a video or audio only">
+          <button type="button" class="easy-output-btn is-video is-selected" data-output-kind="video" role="radio" aria-checked="true">
+            <svg class="sf" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10.5 9.5 4 2.5-4 2.5v-5Z" fill="currentColor" stroke="none"/></svg>
+            <span>Video</span>
+          </button>
+          <button type="button" class="easy-output-btn is-audio" data-output-kind="audio" role="radio" aria-checked="false">
+            <svg class="sf" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5V6l10-2v11.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>
+            <span>Audio only</span>
+          </button>
+        </div>
+        <p class="easy-output-note" id="easyOutputNote" role="status" hidden>These videos have no sound.</p>
+      </div>
       <div class="easy-merge-summary easy-only" id="easyMergeSummary" aria-label="Videos to merge"></div>
       <div class="panel-head compact adv-only">
         <h2>Export</h2>
+      </div>
+
+      <div class="control-group adv-only">
+        <span class="control-label">Output</span>
+        <div class="segmented two-up" id="outputKindSegmented" role="radiogroup" aria-label="Output">
+          <button type="button" class="seg-btn is-active" data-value="video" aria-checked="true">Video</button>
+          <button type="button" class="seg-btn" data-value="audio" aria-checked="false">Audio only</button>
+        </div>
+        <p class="control-hint" id="outputKindHint">Audio only exports just the sound of the trimmed sequence as an M4A file (OGG where AAC encoding is unavailable). Shape, container and resolution don't apply.</p>
       </div>
 
       <div class="control-group adv-only">
@@ -514,7 +541,7 @@
       </div>
 
       <div class="estimate-row" id="estimateRow" style="display: none;">
-        <span class="estimate-label">Finished video size (approx.)</span>
+        <span class="estimate-label" id="estimateLabel">Finished video size (approx.)</span>
         <span class="estimate-val" id="estimateVal">--</span>
       </div>
 

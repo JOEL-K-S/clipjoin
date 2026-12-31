@@ -54,6 +54,11 @@ export interface PlanOptions {
    * Ignored in Lossless ('copy') mode, like fades — Easy mode never uses it.
    */
   exactResolution?: { width: number; height: number; allClipsMatch: boolean };
+  /**
+   * Export only the sound. Always re-encodes audio (no packet copy), so
+   * undecodable audio blocks it and shape/container choices don't apply.
+   */
+  audioOnly?: boolean;
 }
 
 /** True when every clip is already exactly `width`x`height`. */
@@ -99,6 +104,7 @@ export function usesInbandHeaders(
  * With `inbandHeaders`, video that differs only in SPS/PPS counts as copyable.
  */
 export function chooseMixPlan(mode: MixMode, compat: CompatibilityReport, opts: PlanOptions = {}): UsedMode {
+  if (opts.audioOnly) return 'audio-only';
   if (mode === 'copy') return 'copy';
   if (mode === 'reencode' || (opts.fadeSec ?? 0) > 0 || exactSizeForcesReencode(opts)) {
     return 'reencode';
@@ -124,7 +130,9 @@ export function decodeBlockersForPlan(
   if (plan === 'copy') return [];
   const seen = new Set<string>();
   return clips.filter((clip) => {
-    const blocks = plan === 'audio' ? needsAudioFix(clip) : needsDecodeFix(clip);
+    // Audio-only decodes sound only, so an undecodable *video* track is fine.
+    const blocks =
+      plan === 'audio' || plan === 'audio-only' ? needsAudioFix(clip) : needsDecodeFix(clip);
     if (!blocks || seen.has(clip.id)) return false;
     seen.add(clip.id);
     return true;
@@ -142,6 +150,19 @@ export function preflightMix(
   opts: PlanOptions = {},
 ): string | null {
   if (clips.length === 0) return 'Please add a video first.';
+
+  if (opts.audioOnly) {
+    if (!clips.some((c) => c.hasAudio)) {
+      return 'These videos have no sound, so there is no audio to export. Switch back to Video.';
+    }
+    const bad = clips.find((c) => c.hasAudio && !c.canDecodeAudio);
+    if (bad) return undecodableAudioMessage(bad);
+    return null;
+  }
+
+  if (clips.some((c) => !c.width && !c.height)) {
+    return 'This project contains audio files, which have no picture to export as video. Switch output to Audio only, or remove the audio files.';
+  }
 
   const inbandCopy = Boolean(opts.inbandHeaders) && compat.inbandVideoOk && compat.audioMatches;
   if (mode === 'copy' && !compat.canPacketCopy && !inbandCopy) {
@@ -207,6 +228,13 @@ export function describeExportPlan(
   ]
     .filter(Boolean)
     .join(' ');
+  if (opts.audioOnly) {
+    return {
+      kind: 'audio',
+      label: 'Audio only',
+      detail: `Just the sound of the trimmed sequence, as a small audio file (M4A, or OGG where AAC encoding is unavailable).${extras ? ` ${extras}` : ''}`,
+    };
+  }
   if (mode === 'reencode') {
     return {
       kind: 'reencode',
