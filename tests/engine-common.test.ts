@@ -32,6 +32,12 @@ describe('engine/common', () => {
     expect(resolveTargetResolution(ref, 'landscape-1080')).toEqual({ width: 1920, height: 1080 });
     expect(exactResolutionForTarget('portrait-1080')).toEqual({ width: 1080, height: 1920 });
     expect(exactResolutionForTarget('landscape-1080')).toEqual({ width: 1920, height: 1080 });
+    expect(resolveTargetResolution(ref, 'portrait-4k')).toEqual({ width: 2160, height: 3840 });
+    expect(resolveTargetResolution(ref, 'landscape-4k')).toEqual({ width: 3840, height: 2160 });
+    expect(exactResolutionForTarget('portrait-1440')).toEqual({ width: 1440, height: 2560 });
+    expect(exactResolutionForTarget('landscape-1440')).toEqual({ width: 2560, height: 1440 });
+    expect(exactResolutionForTarget('portrait-4k')).toEqual({ width: 2160, height: 3840 });
+    expect(exactResolutionForTarget('landscape-4k')).toEqual({ width: 3840, height: 2160 });
     expect(exactResolutionForTarget('1080p')).toBeNull();
     expect(exactResolutionForTarget('auto')).toBeNull();
   });

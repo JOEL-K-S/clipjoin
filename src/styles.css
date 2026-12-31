@@ -3959,6 +3959,63 @@ body[data-ui='simple'] .trim-reset-btn {
   color: var(--orange);
   text-align: center;
 }
+/* Quality switch (Preview): original 1440/4K vs 1080, only above 1080 sources. */
+.easy-quality {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+.easy-quality[hidden] { display: none; }
+/* Audio-only: keep the geometry, hide the control — no layout jump. */
+.easy-quality.is-reserved { visibility: hidden; }
+.easy-quality-switch {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--glass-bg-soft);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  max-width: 100%;
+}
+.easy-quality-btn {
+  appearance: none;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: var(--easy-label-2);
+  font: inherit;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+  min-height: 52px;
+  padding: 0.55rem 1.15rem;
+  border-radius: 999px;
+  transition: transform 0.18s ease, opacity 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+.easy-quality-name { font-size: 16px; font-weight: 700; white-space: nowrap; }
+.easy-quality-size { font-size: 13px; font-weight: 600; opacity: 0.8; font-variant-numeric: tabular-nums; }
+.easy-quality-btn:hover:not(:disabled):not(.is-selected) { color: var(--easy-label); }
+.easy-quality-btn:active:not(:disabled) { transform: scale(0.96); }
+.easy-quality-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.easy-quality-btn.is-selected {
+  color: #ffffff;
+  background: linear-gradient(135deg, #0a84ff, #007aff);
+  transform: scale(1.03);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+.easy-quality-note {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--orange);
+  text-align: center;
+}
 /* Shape switcher dims (same geometry) while audio-only is chosen. */
 .easy-format-switch.is-dimmed { opacity: 0.45; }
 .format-shape-mini { display: inline-block; border: 2.5px solid currentColor; border-radius: 4px; }

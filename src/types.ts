@@ -10,7 +10,15 @@ export type TargetResolution =
   /** Easy mode Portrait: exactly 1080x1920 (9:16). */
   | 'portrait-1080'
   /** Easy mode Landscape: exactly 1920x1080 (16:9). */
-  | 'landscape-1080';
+  | 'landscape-1080'
+  /** Easy mode Portrait at original 1440-class quality: exactly 1440x2560. */
+  | 'portrait-1440'
+  /** Easy mode Landscape at original 1440-class quality: exactly 2560x1440. */
+  | 'landscape-1440'
+  /** Easy mode Portrait at original 4K quality: exactly 2160x3840. */
+  | 'portrait-4k'
+  /** Easy mode Landscape at original 4K quality: exactly 3840x2160. */
+  | 'landscape-4k';
 export type TargetFps = 'match' | '24' | '30' | '60' | 'vfr';
 export type QualityPreset = 'compact' | 'balanced' | 'high';
 export type DiffTag = 'Codec' | 'SPS/PPS' | 'Res' | 'FPS' | 'Audio';

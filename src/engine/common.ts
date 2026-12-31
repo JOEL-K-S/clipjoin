@@ -13,14 +13,22 @@ export function resolveQuality(preset: QualityPreset): Quality {
   return QUALITY_HIGH;
 }
 
+const EXACT_RESOLUTIONS: Partial<Record<TargetResolution, { width: number; height: number }>> = {
+  'portrait-1080': { width: 1080, height: 1920 },
+  'landscape-1080': { width: 1920, height: 1080 },
+  'portrait-1440': { width: 1440, height: 2560 },
+  'landscape-1440': { width: 2560, height: 1440 },
+  'portrait-4k': { width: 2160, height: 3840 },
+  'landscape-4k': { width: 3840, height: 2160 },
+};
+
 export function resolveTargetResolution(
   ref: ClipMetadata,
   targetResolution: TargetResolution,
 ): { width: number; height: number } {
-  if (targetResolution === 'portrait-1080') return { width: 1080, height: 1920 };
-  if (targetResolution === 'landscape-1080' || targetResolution === '1080p') {
-    return { width: 1920, height: 1080 };
-  }
+  const exact = EXACT_RESOLUTIONS[targetResolution];
+  if (exact) return { ...exact };
+  if (targetResolution === '1080p') return { width: 1920, height: 1080 };
   if (targetResolution === '720p') return { width: 1280, height: 720 };
   if (targetResolution === '4k') return { width: 3840, height: 2160 };
   return {
@@ -32,13 +40,14 @@ export function resolveTargetResolution(
 /**
  * The guaranteed output size for an Easy-mode format target, or null when the
  * target is a plain Advanced preset (no exact-size guarantee is promised).
+ * Contain-fit letterboxing applies at every tier; clips are never cropped,
+ * and packet-copy stays allowed when every clip already matches exactly.
  */
 export function exactResolutionForTarget(
   targetResolution: TargetResolution,
 ): { width: number; height: number } | null {
-  if (targetResolution === 'portrait-1080') return { width: 1080, height: 1920 };
-  if (targetResolution === 'landscape-1080') return { width: 1920, height: 1080 };
-  return null;
+  const exact = EXACT_RESOLUTIONS[targetResolution];
+  return exact ? { ...exact } : null;
 }
 
 export function resolveTargetFps(ref: ClipMetadata, targetFps: TargetFps): number | null {

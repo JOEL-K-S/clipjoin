@@ -48,15 +48,119 @@ export interface AdvancedExportState {
   /** Export only the sound (.m4a/.ogg); shape/container/resolution don't apply. */
   audioOnly?: boolean;
   /**
-   * Easy mode only: guarantee the output is exactly the format's size
-   * (1080x1920 portrait / 1920x1080 landscape), re-encoding when needed.
+   * Easy mode only: guarantee the output is exactly the chosen format +
+   * quality size (1080 tier by default; 1440/4K when the user picks
+   * original quality), re-encoding when needed.
    */
   forceExactResolution?: boolean;
 }
 
-/** Exact output dimensions for an Easy format. */
+/** Exact output dimensions for an Easy format at the default 1080 tier. */
 export function easyFormatDimensions(format: EasyFormat): { width: number; height: number } {
-  return format === 'portrait' ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 };
+  return easyQualityDimensions(format, '1080');
+}
+
+/**
+ * Export quality tiers for Easy mode, named by short side. The Preview
+ * screen only offers a choice when the highest-resolution source clip is
+ * above 1080-class; 1080 stays the default (smaller & faster), and the
+ * high option keeps the source class, capped at 4K.
+ */
+export type EasyQualityTier = '1080' | '1440' | '4k';
+/** What the user picked: the 1080 default, or the source's original class. */
+export type EasyQualityChoice = '1080' | 'original';
+
+const TIER_RANK: Record<EasyQualityTier, number> = { '1080': 0, '1440': 1, '4k': 2 };
+
+/**
+ * Resolution class of one clip, orientation-independent: 3840x2160 and
+ * 2160x3840 are both 4K; 2560x1440 / 1440x2560 are 1440; 1920x1080 /
+ * 1080x1920 and anything smaller is 1080. Short and long sides are judged
+ * separately (near-tier sizes round up to their class) and the higher
+ * verdict wins, so e.g. ultrawide 2560x1080 counts as 1440-class.
+ * Sources above 4K cap at the 4k tier.
+ */
+export function clipQualityTier(width: number | null, height: number | null): EasyQualityTier {
+  if (!width || !height) return '1080';
+  const short = Math.min(width, height);
+  const long = Math.max(width, height);
+  if (short >= 2000 || long >= 3600) return '4k';
+  if (short >= 1400 || long >= 2500) return '1440';
+  return '1080';
+}
+
+/** Highest quality tier across the queue's video clips (audio files ignored). */
+export function highestQualityTier(
+  clips: ReadonlyArray<{ width: number | null; height: number | null }>,
+): EasyQualityTier {
+  let best: EasyQualityTier = '1080';
+  for (const c of clips) {
+    const tier = clipQualityTier(c.width, c.height);
+    if (TIER_RANK[tier] > TIER_RANK[best]) best = tier;
+  }
+  return best;
+}
+
+/** True when some video clip sits below the tier (it will be enlarged). */
+export function someClipsBelowTier(
+  clips: ReadonlyArray<{ width: number | null; height: number | null }>,
+  tier: EasyQualityTier,
+): boolean {
+  return clips.some(
+    (c) => c.width && c.height && TIER_RANK[clipQualityTier(c.width, c.height)] < TIER_RANK[tier],
+  );
+}
+
+/** True when a source exceeds 4K, so original quality is capped at 4K. */
+export function sourceExceeds4k(
+  clips: ReadonlyArray<{ width: number | null; height: number | null }>,
+): boolean {
+  return clips.some(
+    (c) =>
+      c.width !== null &&
+      c.height !== null &&
+      (Math.min(c.width, c.height) > 2160 || Math.max(c.width, c.height) > 3840),
+  );
+}
+
+/** Exact output dimensions for a format at a quality tier (16:9 / 9:16). */
+export function easyQualityDimensions(
+  format: EasyFormat,
+  tier: EasyQualityTier,
+): { width: number; height: number } {
+  const short = tier === '4k' ? 2160 : tier === '1440' ? 1440 : 1080;
+  const long = tier === '4k' ? 3840 : tier === '1440' ? 2560 : 1920;
+  return format === 'portrait' ? { width: short, height: long } : { width: long, height: short };
+}
+
+/** Engine target for a format at a quality tier. */
+export function easyQualityTargetResolution(
+  format: EasyFormat,
+  tier: EasyQualityTier,
+): TargetResolution {
+  return `${format}-${tier}` as TargetResolution;
+}
+
+/** Display label for a tier: 4K / 1440 / 1080. */
+export function qualityTierLabel(tier: EasyQualityTier): string {
+  return tier === '4k' ? '4K' : tier;
+}
+
+/** Parse a persisted quality choice, defaulting to 1080. */
+export function resolveEasyQualityChoice(stored: string | null | undefined): EasyQualityChoice {
+  return stored === 'original' ? 'original' : '1080';
+}
+
+/**
+ * The tier an export actually uses: original quality follows the highest
+ * source class; the 1080 choice (and any queue at/below 1080-class)
+ * exports at 1080 exactly as before this feature existed.
+ */
+export function effectiveEasyQualityTier(
+  choice: EasyQualityChoice,
+  highest: EasyQualityTier,
+): EasyQualityTier {
+  return choice === 'original' ? highest : '1080';
 }
 
 /** Parse a persisted Easy format, defaulting to Landscape. */
@@ -99,12 +203,13 @@ export function resolveExportConfig(
   adv: AdvancedExportState,
   easyFormat: EasyFormat = 'landscape',
   outputKind: OutputKind = 'video',
+  easyQualityTier: EasyQualityTier = '1080',
 ): AdvancedExportState {
   if (uiMode === 'simple') {
     return {
       mode: 'auto',
       container: 'mp4',
-      targetResolution: easyFormat === 'portrait' ? 'portrait-1080' : 'landscape-1080',
+      targetResolution: easyQualityTargetResolution(easyFormat, easyQualityTier),
       targetFps: 'match',
       quality: 'high',
       matchLoudness: false,
