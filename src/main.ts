@@ -139,6 +139,7 @@ import {
   profileBar,
   profilePills,
   progressBox,
+  progressCloseBtn,
   progressFill,
   qualityOptions,
   qualitySegmented,
@@ -190,6 +191,16 @@ import {
   successKeepBtn,
   successNewBtn,
   successSaveAgainBtn,
+  successExtras,
+  successCopyChaptersBtn,
+  successChaptersWarn,
+  successChaptersDetails,
+  successChaptersText,
+  successChaptersFallback,
+  successSubtitleActions,
+  successDownloadSrtBtn,
+  successDownloadVttBtn,
+  successSubtitlesNote,
   easyAlertSlot,
   resumeGate,
   resumeKicker,
@@ -701,6 +712,20 @@ let captionAbort: AbortController | null = null;
 const captionErrors = new Map<string, string>();
 let lastMergedCaptionsBase = 'captions';
 let lastMergedCaptionsCues: ReturnType<typeof remapCaptionsForMix> = [];
+/*
+ * Extras from the last finished export (YouTube chapters / merged
+ * subtitles). In Easy they are offered inside the success sheet — putting
+ * them in the progress overlay trapped Android users there with no exit.
+ * In Advanced they still show in the progress area as before.
+ */
+let lastExportChapters: { text: string; warnings: string[] } | null = null;
+let lastExportSubtitles: { cueCount: number; embedded: boolean } | null = null;
+
+function clearExportExtras(): void {
+  lastExportChapters = null;
+  lastExportSubtitles = null;
+  lastMergedCaptionsCues = [];
+}
 
 function cancelCaptionJob(disposeWorker = false): void {
   activeCaptionJob = null;
@@ -1688,19 +1713,27 @@ function losslessStartsFor(clip: ClipMetadata): number[] | null {
   return null;
 }
 
-/** Show a copy-pasteable YouTube chapter list built from the real output timeline. */
+/**
+ * Build the copy-pasteable YouTube chapter list from the real output
+ * timeline. Advanced shows it in the progress area; Easy offers it in the
+ * success sheet instead (the progress overlay has no room for it and
+ * trapped users there).
+ */
 function showChapters(segments: MixSegment[]): void {
   if (segments.length === 0 || clips.length < 2) {
+    lastExportChapters = null;
     chaptersBox.style.display = 'none';
     return;
   }
   const chapters = buildChapters(clips, segments);
   const totalSec = Math.max(...segments.map((s) => s.endSec));
-  chaptersText.textContent = formatYouTubeChapters(chapters);
+  const text = formatYouTubeChapters(chapters);
   const warnings = youTubeChapterWarnings(chapters, totalSec);
+  lastExportChapters = { text, warnings };
+  chaptersText.textContent = text;
   chaptersWarn.textContent = warnings.join(' ');
   chaptersWarn.style.display = warnings.length ? 'block' : 'none';
-  chaptersBox.style.display = 'flex';
+  chaptersBox.style.display = currentUiMode === 'simple' ? 'none' : 'flex';
 }
 
 function showMergedSubtitles(
@@ -1712,32 +1745,57 @@ function showMergedSubtitles(
   lastMergedCaptionsCues = merged;
   lastMergedCaptionsBase = exportFileName.replace(/\.[^.]+$/, '') || 'captions';
   if (merged.length === 0) {
+    lastExportSubtitles = null;
     subtitlesBox.style.display = 'none';
     return;
   }
+  lastExportSubtitles = { cueCount: merged.length, embedded };
   subtitlesTitle.textContent = `Merged Subtitles · ${merged.length} cue${merged.length === 1 ? '' : 's'}`;
   subtitlesMeta.textContent = embedded
     ? 'Embedded as a soft WebVTT CC track inside the video file.'
     : 'Caption track embedding was off in Export settings; download .srt or .vtt sidecar above.';
-  subtitlesBox.style.display = 'flex';
+  subtitlesBox.style.display = currentUiMode === 'simple' ? 'none' : 'flex';
 }
 
-downloadMergedSrtBtn.addEventListener('click', () => {
+function downloadMergedSrt(): void {
   if (lastMergedCaptionsCues.length === 0) return;
   triggerTextDownload(
     `${lastMergedCaptionsBase}.srt`,
     formatSrt(lastMergedCaptionsCues),
     'application/x-subrip;charset=utf-8',
   );
-});
+}
 
-downloadMergedVttBtn.addEventListener('click', () => {
+function downloadMergedVtt(): void {
   if (lastMergedCaptionsCues.length === 0) return;
   triggerTextDownload(
     `${lastMergedCaptionsBase}.vtt`,
     formatVtt(lastMergedCaptionsCues),
     'text/vtt;charset=utf-8',
   );
+}
+
+downloadMergedSrtBtn.addEventListener('click', downloadMergedSrt);
+
+downloadMergedVttBtn.addEventListener('click', downloadMergedVtt);
+
+/*
+ * Progress sheet exit. In Easy it floats over Preview, so a finished or
+ * failed job must never leave it covering the page with no way back
+ * (the chapters trap). The ✕ shows only in finished/error states —
+ * while a job runs, Cancel is the exit.
+ */
+function dismissProgressSheet(): void {
+  progressBox.classList.remove('active');
+  chaptersBox.style.display = 'none';
+  subtitlesBox.style.display = 'none';
+  progressCloseBtn.hidden = true;
+}
+
+progressCloseBtn.addEventListener('click', () => {
+  if (isBusy) return;
+  dismissProgressSheet();
+  mixBtn.focus({ preventScroll: true });
 });
 
 function recomputeAndRender(): void {
@@ -1906,6 +1964,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
 
   progressBox.classList.add('active');
   jobStatusLabel.textContent = 'Normalizing Clips…';
+  progressCloseBtn.hidden = true;
   jobError.style.display = 'none';
   chaptersBox.style.display = 'none';
   downloadFallbackBtn.style.display = 'none';
@@ -2042,6 +2101,7 @@ async function normalizeClipsByIndices(indices: number[]): Promise<void> {
     activeWorker = null;
     activeAbort = null;
     setBusyState(false);
+    progressCloseBtn.hidden = false;
     await releaseWakeLock();
     recomputeAndRender();
   }
@@ -3910,9 +3970,8 @@ function clearProjectToStart(): void {
   cancelCaptionJob(true);
   captionErrors.clear();
   audioPreview.stop();
-  subtitlesBox.style.display = 'none';
-  chaptersBox.style.display = 'none';
-  progressBox.classList.remove('active');
+  dismissProgressSheet();
+  clearExportExtras();
   downloadFallbackBtn.style.display = 'none';
   jobError.style.display = 'none';
   for (const clip of clips) void deleteOpfsConversion(clip.opfsTempName);
@@ -3953,6 +4012,27 @@ function showSuccessSheet(opts: {
   successFile.textContent = copy.fileLine;
   successMessage.textContent = copy.message;
   successSaveAgainBtn.hidden = !opts.canSaveAgain;
+  // Chapters/subtitles ride in this sheet in Easy — the one place the
+  // user is guaranteed to see, with Keep editing as the clear exit.
+  const chapters = opts.audioOnly ? null : lastExportChapters;
+  const subtitles = opts.audioOnly ? null : lastExportSubtitles;
+  successCopyChaptersBtn.hidden = !chapters;
+  successCopyChaptersBtn.textContent = 'Copy YouTube chapters';
+  successChaptersWarn.hidden = !chapters?.warnings.length;
+  successChaptersWarn.textContent = chapters?.warnings.join(' ') ?? '';
+  successChaptersDetails.hidden = !chapters;
+  successChaptersDetails.open = false;
+  successChaptersText.textContent = chapters?.text ?? '';
+  successChaptersFallback.hidden = true;
+  successChaptersFallback.value = chapters?.text ?? '';
+  successSubtitleActions.hidden = !subtitles;
+  successSubtitlesNote.hidden = !subtitles;
+  successSubtitlesNote.textContent = subtitles
+    ? subtitles.embedded
+      ? `Subtitles (${subtitles.cueCount} cues) are embedded in the video; .srt/.vtt sidecars are here too.`
+      : `Merged subtitles ready (${subtitles.cueCount} cues).`
+    : '';
+  successExtras.hidden = !chapters && !subtitles;
   successSheetOpen = true;
   successSheet.hidden = false;
   document.body.dataset.successSheet = '1';
@@ -3967,6 +4047,10 @@ function closeSuccessSheet(startNew: boolean): void {
   successSheet.hidden = true;
   document.body.dataset.successSheet = '';
   setBackgroundInert(false, 'successSheet');
+  // Full cleanup either way: the progress overlay (and its chapters /
+  // subtitles boxes) must not be left covering Preview — that was the
+  // Android trap. Keep editing lands back on a clean Preview.
+  dismissProgressSheet();
   if (startNew) {
     clearProjectToStart();
     modeVideoBtn.focus({ preventScroll: true });
@@ -3978,6 +4062,27 @@ function closeSuccessSheet(startNew: boolean): void {
 successKeepBtn.addEventListener('click', () => closeSuccessSheet(false));
 successNewBtn.addEventListener('click', () => closeSuccessSheet(true));
 successSaveAgainBtn.addEventListener('click', () => downloadFallbackBtn.click());
+let successCopyResetTimer: ReturnType<typeof setTimeout> | null = null;
+successCopyChaptersBtn.addEventListener('click', async () => {
+  if (!lastExportChapters) return;
+  try {
+    await navigator.clipboard.writeText(lastExportChapters.text);
+    successCopyChaptersBtn.textContent = 'Copied ✓';
+    if (successCopyResetTimer) clearTimeout(successCopyResetTimer);
+    successCopyResetTimer = setTimeout(() => {
+      successCopyChaptersBtn.textContent = 'Copy YouTube chapters';
+    }, 2500);
+  } catch {
+    // Clipboard blocked (permissions/insecure context): reveal the text
+    // selected, so a long-press / Ctrl+C still works on Android.
+    successChaptersFallback.hidden = false;
+    successChaptersFallback.focus({ preventScroll: true });
+    successChaptersFallback.select();
+    successCopyChaptersBtn.textContent = 'Copy the text below';
+  }
+});
+successDownloadSrtBtn.addEventListener('click', downloadMergedSrt);
+successDownloadVttBtn.addEventListener('click', downloadMergedVtt);
 successSheet.addEventListener('click', (ev) => {
   if (ev.target === successSheet) closeSuccessSheet(false);
 });
@@ -3989,7 +4094,9 @@ successSheet.addEventListener('keydown', (ev) => {
   }
   if (ev.key !== 'Tab') return;
   const focusables = Array.from(
-    successSheet.querySelectorAll<HTMLElement>('button:not(:disabled)'),
+    successSheet.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), summary, textarea:not([hidden])',
+    ),
   ).filter((el) => el.getClientRects().length > 0);
   if (focusables.length === 0) {
     ev.preventDefault();
@@ -4053,6 +4160,7 @@ function updateProgressUI(p: MixProgress): void {
 
 function finishSuccessUI(usedMode: UsedMode, fileName: string, blob?: Blob, inband = false): void {
   cancelBtn.style.display = 'none';
+  progressCloseBtn.hidden = false;
   const via = inband ? (activeExportConfig().container === 'mkv' ? ' (in-band headers)' : ' (avc3)') : '';
   jobStatusLabel.textContent =
     usedMode === 'audio-only'
@@ -4197,6 +4305,7 @@ mixBtn.addEventListener('click', async () => {
     jobError.style.display = 'block';
     jobError.textContent = preflightError;
     cancelBtn.style.display = 'none';
+    progressCloseBtn.hidden = false;
     downloadFallbackBtn.style.display = 'none';
     void logEvent({
       event: 'export_preflight_blocked',
@@ -4225,6 +4334,7 @@ mixBtn.addEventListener('click', async () => {
       jobError.style.display = 'block';
       jobError.textContent = err instanceof Error ? err.message : String(err);
       cancelBtn.style.display = 'none';
+      progressCloseBtn.hidden = false;
       downloadFallbackBtn.style.display = 'none';
       return;
     }
@@ -4290,6 +4400,8 @@ mixBtn.addEventListener('click', async () => {
       : 'Mixing…';
   chaptersBox.style.display = 'none';
   subtitlesBox.style.display = 'none';
+  clearExportExtras();
+  progressCloseBtn.hidden = true;
   jobError.style.display = 'none';
   downloadFallbackBtn.style.display = 'none';
   cancelBtn.style.display = 'inline-flex';
@@ -4412,6 +4524,7 @@ mixBtn.addEventListener('click', async () => {
     if (usedMode === 'audio-only') {
       chaptersBox.style.display = 'none';
       subtitlesBox.style.display = 'none';
+      clearExportExtras();
     } else {
       showChapters(segments ?? []);
       showMergedSubtitles(segments ?? [], fileName, Boolean(hasEmbeddedCaptions));
@@ -4445,6 +4558,7 @@ mixBtn.addEventListener('click', async () => {
     });
   } catch (err) {
     cancelBtn.style.display = 'none';
+    progressCloseBtn.hidden = false;
     const snapshot = lastTrackedProgress as MixProgress | null;
     if (err instanceof DOMException && err.name === 'AbortError') {
       jobStatusLabel.textContent = 'Cancelled';
@@ -4788,7 +4902,8 @@ function clearProjectState(): void {
   captionErrors.clear();
   audioPreview.stop();
   stopFinalPreview();
-  subtitlesBox.style.display = 'none';
+  dismissProgressSheet();
+  clearExportExtras();
   for (const clip of clips) void deleteOpfsConversion(clip.opfsTempName);
   clips = [];
   compat = null;
@@ -5107,6 +5222,7 @@ async function runBatch(files: File[]): Promise<void> {
   downloadFallbackBtn.style.display = 'none';
   cancelBtn.style.display = 'inline-flex';
   cancelBtn.disabled = false;
+  progressCloseBtn.hidden = true;
   jobStatusLabel.textContent = 'Batch · reading files…';
 
   const outcomes: BatchOutcome[] = [];
@@ -5271,6 +5387,7 @@ async function runBatch(files: File[]): Promise<void> {
   } finally {
     for (const name of batchTempNames) void deleteOpfsConversion(name);
     cancelBtn.style.display = 'none';
+    progressCloseBtn.hidden = false;
     jobStatusLabel.textContent = summarizeBatch(outcomes, cancelled);
     const pct = files.length ? (outcomes.length / files.length) * 100 : 0;
     progressFill.style.width = `${pct.toFixed(1)}%`;
