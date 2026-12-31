@@ -32,12 +32,11 @@
           ? t
           : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
         var u = localStorage.getItem('cj-ui-mode');
-        d.dataset.ui = (u === 'simple' || u === 'advanced')
-          ? u
-          : (window.matchMedia && window.matchMedia('(max-width: 920px)').matches ? 'simple' : 'advanced');
+        // Easy mode is the default for everyone; only a saved choice overrides it.
+        d.dataset.ui = (u === 'simple' || u === 'advanced') ? u : 'simple';
       } catch (e) {
         d.dataset.theme = 'light';
-        d.dataset.ui = 'advanced';
+        d.dataset.ui = 'simple';
       }
       setTimeout(function () { if (d.dataset.boot) delete d.dataset.boot; }, 2500);
     })();
@@ -47,6 +46,7 @@
     body { width: 100%; max-width: 100%; overflow-x: clip; overscroll-behavior-x: none; }
     html[data-theme='dark'] { background: #000000; color: #f5f5f7; }
     html[data-ui='simple'] .adv-only { display: none !important; }
+    html[data-ui='advanced'] .easy-only { display: none !important; }
     .sf { width: 15px; height: 15px; flex-shrink: 0; }
     html[data-boot='loading'] body > :not(#bootLoader) { visibility: hidden; }
     .boot-loader {
@@ -108,12 +108,13 @@
         <div class="brand-copy">
           <h1>ClipJoin</h1>
           <span class="brand-sub adv-only">Local · Preview-Free</span>
+          <span class="brand-sub easy-only">Join videos, privately</span>
         </div>
       </div>
 
       <div class="topbar-controls">
         <div class="segmented ui-mode-switch" id="uiModeSegmented" role="radiogroup" aria-label="Interface view">
-          <button type="button" class="seg-btn" data-value="simple" aria-checked="false">Simple</button>
+          <button type="button" class="seg-btn" data-value="simple" aria-checked="false">Easy</button>
           <button type="button" class="seg-btn" data-value="advanced" aria-checked="false">Advanced</button>
         </div>
 
@@ -157,13 +158,37 @@
     </div>
   </header>
 
+  <section class="easy-hero easy-only" aria-labelledby="easyHeroTitle">
+    <h2 id="easyHeroTitle" class="easy-hero-title">Join your videos into one</h2>
+    <p class="easy-hero-sub">Add an intro, your main video, and an outro — or any clips you like.
+      Your videos stay on this device. Nothing is uploaded, ever.</p>
+    <ol class="easy-steps" id="easySteps" aria-label="How it works">
+      <li class="easy-step" data-step="1">
+        <span class="easy-step-num" aria-hidden="true">1</span>
+        <span class="easy-step-text"><strong>Add your videos</strong><span>Drop them in or choose from your device</span></span>
+      </li>
+      <li class="easy-step" data-step="2">
+        <span class="easy-step-num" aria-hidden="true">2</span>
+        <span class="easy-step-text"><strong>Put them in order</strong><span>Drag to rearrange, trim if you like</span></span>
+      </li>
+      <li class="easy-step" data-step="3">
+        <span class="easy-step-num" aria-hidden="true">3</span>
+        <span class="easy-step-text"><strong>Make my video</strong><span>One tap — ClipJoin handles the rest</span></span>
+      </li>
+    </ol>
+    <p class="easy-trust" aria-label="Good to know">
+      <span>Free</span><span aria-hidden="true">·</span><span>Works offline</span><span aria-hidden="true">·</span><span>No uploads</span><span aria-hidden="true">·</span><span>No account</span>
+    </p>
+  </section>
+
   <main class="workspace">
     <!-- Sequence Timeline Panel -->
-    <section class="surface sequence-panel" aria-label="Video sequence">
+    <section class="surface sequence-panel" aria-label="Your videos">
       <div class="panel-head">
         <div>
-          <h2>Sequence</h2>
+          <h2>Your videos</h2>
           <p class="caption adv-only">Assemble clips in exact playback order. Only container headers are read.</p>
+          <p class="caption easy-only">They will play top to bottom, in this order.</p>
         </div>
         <div class="action-bar">
           <button id="addIntroBtn" class="btn-secondary adv-only" type="button" title="Insert clip at the beginning">
@@ -176,7 +201,7 @@
             <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
               <path d="M10 4.5v11M4.5 10h11" />
             </svg>
-            <span>Add Videos</span>
+            <span>Add videos</span>
           </button>
           <button id="addOutroBtn" class="btn-secondary adv-only" type="button" title="Append clip at the end">
             <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
@@ -184,7 +209,7 @@
             </svg>
             <span>Outro</span>
           </button>
-          <button id="clearBtn" class="btn-ghost danger-text" type="button" disabled>Clear</button>
+          <button id="clearBtn" class="btn-ghost danger-text" type="button" disabled>Start over</button>
         </div>
       </div>
 
@@ -192,16 +217,16 @@
 
       <div class="metrics-strip">
         <div class="metric">
-          <span class="metric-label">Clips</span>
+          <span class="metric-label">Videos</span>
           <span class="metric-value" id="statCount">0</span>
         </div>
         <div class="metric-divider"></div>
         <div class="metric">
-          <span class="metric-label">Total Duration</span>
+          <span class="metric-label">Total length</span>
           <span class="metric-value" id="statDuration">00:00:00</span>
         </div>
-        <div class="metric-divider"></div>
-        <div class="metric">
+        <div class="metric-divider adv-only"></div>
+        <div class="metric adv-only">
           <span class="metric-label">Input Size</span>
           <span class="metric-value" id="statSize">0 MB</span>
         </div>
@@ -235,14 +260,13 @@
         <button id="applyPinnedBtn" class="btn-secondary btn-compact" type="button">Apply Defaults</button>
       </div>
 
-      <div id="compatBanner" class="callout">
+      <div id="compatBanner" class="callout" role="status" aria-live="polite">
         <svg class="sf callout-icon" viewBox="0 0 20 20" aria-hidden="true">
           <circle cx="10" cy="10" r="7.5" />
           <path d="M10 9v4.5M10 6.5v.2" />
         </svg>
         <div class="callout-body">
-          Add at least two videos—such as an <strong>Intro</strong>, your <strong>Main</strong> video, and an
-          <strong>Outro</strong>—to inspect compatibility.
+          Add at least two videos to get started.
         </div>
       </div>
 
@@ -357,7 +381,7 @@
       </div>
 
       <div class="estimate-row" id="estimateRow" style="display: none;">
-        <span class="estimate-label">Estimated Output</span>
+        <span class="estimate-label">Finished video size (approx.)</span>
         <span class="estimate-val" id="estimateVal">--</span>
       </div>
 
@@ -365,7 +389,7 @@
         <svg class="sf" viewBox="0 0 20 20" aria-hidden="true">
           <path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5" />
         </svg>
-        <span>Mix &amp; Save Video…</span>
+        <span>Make my video</span>
       </button>
 
       <button id="batchBtn" class="btn-secondary btn-batch adv-only" type="button" title="Put the saved intro and outro around each video you pick, one file per video">
@@ -472,8 +496,8 @@
         <rect x="3" y="5" width="18" height="14" rx="3" />
         <path d="M12 9v6M9 12h6" />
       </svg>
-      <div class="drop-overlay-title">Drop videos to add to sequence</div>
-      <div class="drop-overlay-sub">Headers are inspected locally without uploading</div>
+      <div class="drop-overlay-title">Drop your videos here</div>
+      <div class="drop-overlay-sub">They stay on this device — nothing is uploaded</div>
     </div>
   </div>
 

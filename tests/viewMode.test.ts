@@ -19,11 +19,11 @@ describe('viewMode', () => {
     embedCaptions: false,
   };
 
-  it('defaults first-time users to Simple on mobile and Advanced on desktop', () => {
+  it('defaults first-time users to Easy (simple) on every viewport', () => {
     expect(defaultUiMode(true)).toBe('simple');
-    expect(defaultUiMode(false)).toBe('advanced');
+    expect(defaultUiMode(false)).toBe('simple');
     expect(resolveInitialUiMode(null, true)).toBe('simple');
-    expect(resolveInitialUiMode(null, false)).toBe('advanced');
+    expect(resolveInitialUiMode(null, false)).toBe('simple');
   });
 
   it('respects stored user preference over viewport default', () => {

@@ -152,6 +152,7 @@ import {
   profileSelect,
   saveProfileBtn,
   uiModeSegmented,
+  easySteps,
 } from './ui/dom';
 import {
   resolveExportConfig,
@@ -245,7 +246,7 @@ function applyUiMode(mode: UiMode, persist = false): void {
   });
   const mixLabel = mixBtn.querySelector('span');
   if (mixLabel) {
-    mixLabel.textContent = mode === 'simple' ? 'Merge Videos…' : 'Mix & Save Video…';
+    mixLabel.textContent = mode === 'simple' ? 'Make my video' : 'Mix & Save Video…';
   }
   if (persist) {
     try {
@@ -853,14 +854,14 @@ function updatePlanBadge(): void {
   if (currentUiMode === 'simple') {
     planLabel.textContent =
       plan.kind === 'lossless'
-        ? 'Instant lossless merge'
+        ? 'Ready — joins instantly, no quality loss'
         : plan.kind === 'audio'
-          ? 'Lossless video, audio adjusted'
-          : 'Auto re-encode';
+          ? 'Ready — video untouched, sound evened out'
+          : 'Ready — ClipJoin will prepare your videos';
     planDetail.textContent =
       plan.kind === 'reencode'
-        ? 'Formats differ—ClipJoin will convert them automatically.'
-        : 'Ready with fastest packet copy.';
+        ? 'Your videos are in different formats, so ClipJoin will convert them for you automatically.'
+        : 'This is the fastest way, and quality stays exactly as it is.';
     return;
   }
   planLabel.textContent = plan.label;
@@ -1249,7 +1250,25 @@ normalizeAllBtn.addEventListener('click', () => {
   void normalizeClipsByIndices(targets);
 });
 
+/**
+ * Light up the Easy-mode 3-step guide from the queue state:
+ * no videos -> step 1, one video -> step 2, two or more -> step 3.
+ */
+function updateEasySteps(): void {
+  const current = clips.length === 0 ? 1 : clips.length === 1 ? 2 : 3;
+  easySteps.querySelectorAll<HTMLLIElement>('.easy-step').forEach((el) => {
+    const step = Number(el.dataset.step);
+    el.classList.toggle('is-done', step < current);
+    el.classList.toggle('is-current', step === current);
+    if (step === current) el.setAttribute('aria-current', 'step');
+    else el.removeAttribute('aria-current');
+    const num = el.querySelector('.easy-step-num');
+    if (num) num.textContent = step < current ? '✓' : String(step);
+  });
+}
+
 function renderQueue(): void {
+  updateEasySteps();
   const totalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
   const totalSize = clips.reduce((acc, c) => acc + c.sizeBytes, 0);
 
@@ -1277,13 +1296,13 @@ function renderQueue(): void {
   if (currentUiMode === 'simple') {
     if (clips.length < 2) {
       compatBanner.className = 'callout';
-      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">Add at least two videos to merge them in order.</div>`;
+      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body">${clips.length === 1 ? 'One video added — add at least one more, then you can make your video.' : 'Add at least two videos to get started.'}</div>`;
     } else if (compat?.canPacketCopy || (compat?.inbandVideoOk && compat?.audioMatches)) {
       compatBanner.className = 'callout ok';
-      compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All ${clips.length} clips are ready.</strong> Instant lossless merge is available.</div>`;
+      compatBanner.innerHTML = `${ICONS.check}<div class="callout-body"><strong>All ${clips.length} videos are ready.</strong> They will join instantly with no quality loss — just tap <strong>Make my video</strong>.</div>`;
     } else {
       compatBanner.className = 'callout';
-      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body"><strong>${clips.length} clips ready.</strong> Formats differ, so ClipJoin will convert automatically when merging.</div>`;
+      compatBanner.innerHTML = `${ICONS.info}<div class="callout-body"><strong>${clips.length} videos ready.</strong> They are in different formats, so ClipJoin will convert them for you automatically. Just tap <strong>Make my video</strong>.</div>`;
     }
   } else if (clips.length < 2) {
     compatBanner.className = 'callout';
@@ -1317,10 +1336,17 @@ function renderQueue(): void {
     queueList.innerHTML = `
       <div class="empty-state">
         ${ICONS.film}
-        <div class="empty-title">Drop videos to assemble your sequence</div>
-        <div class="empty-sub">Add an intro, a 2-hour main video, and an outro. Files stay local and stream directly to disk.</div>
+        <div class="empty-title">${currentUiMode === 'simple' ? 'Drop your videos here' : 'Drop videos to assemble your sequence'}</div>
+        <div class="empty-sub">${currentUiMode === 'simple'
+          ? 'For example an intro, your main video, and an outro — even a 2-hour video is fine. Everything stays on this device.'
+          : 'Add an intro, a 2-hour main video, and an outro. Files stay local and stream directly to disk.'}</div>
+        <button type="button" class="btn-primary empty-choose-btn" id="emptyChooseBtn" ${isBusy ? 'disabled' : ''}>Choose videos</button>
+        <div class="empty-hint">or drag &amp; drop them anywhere on this page</div>
       </div>
     `;
+    queueList.querySelector<HTMLButtonElement>('#emptyChooseBtn')?.addEventListener('click', () => {
+      void openPicker('append');
+    });
     return;
   }
 
