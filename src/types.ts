@@ -72,6 +72,12 @@ export interface ClipMetadata {
    */
   sourceName?: string;
   sourceSizeBytes?: number;
+  /**
+   * OPFS temp-file name when this clip is a large-file (>2 GB) audio-fix
+   * conversion streamed to disk. Deleted when the clip leaves the project;
+   * never persisted in the session (resume locates the original instead).
+   */
+  opfsTempName?: string;
   /** Per-clip manual audio gain in dB (-24 to +12). Undefined or 0 = unity (0 dB). */
   audioGainDb?: number;
   /** True when the clip's audio track should be silenced during mix. */
