@@ -31,6 +31,12 @@ function buildProfileKey(c: ClipMetadata): string {
 }
 
 function buildProfileLabel(c: ClipMetadata): string {
+  if (!c.width && !c.height) {
+    const audio = c.hasAudio
+      ? `${(c.audioCodec ?? 'audio').toUpperCase()} ${c.sampleRate ? `${Math.round(c.sampleRate / 100) / 10}kHz` : ''}`
+      : 'Silent';
+    return `AUDIO · ${audio}`;
+  }
   const codec = (c.videoCodec ?? '?').toUpperCase();
   const res = `${c.width ?? '?'}×${c.height ?? '?'}`;
   const fps = c.fps ? `${Math.round(c.fps * 100) / 100}fps` : '?fps';
@@ -65,15 +71,54 @@ export async function probeVideoFile(
 
     const format = await input.getFormat();
     const videoTrack = await input.getPrimaryVideoTrack();
-    if (!videoTrack) {
-      throw new Error(`No video track found in ${file.name}`);
-    }
-
     const audioTrack = await input.getPrimaryAudioTrack();
+    if (!videoTrack && !audioTrack) {
+      throw new Error(`No video or audio track found in ${file.name}`);
+    }
 
     let duration = await input.getDurationFromMetadata();
     if (duration === null || !Number.isFinite(duration) || duration <= 0) {
       duration = await input.computeDuration();
+    }
+
+    if (!videoTrack && audioTrack) {
+      // Pure audio file (mp3/m4a/wav/ogg/flac…): no picture, sound only.
+      const [audioCodec, audioCodecString, sampleRate, channels, canDecodeAudio] =
+        await Promise.all([
+          audioTrack.getCodec(),
+          audioTrack.getCodecParameterString(),
+          audioTrack.getSampleRate(),
+          audioTrack.getNumberOfChannels(),
+          audioTrack.canDecode(),
+        ]);
+      const durationSec = Math.round((duration || 0) * 1000) / 1000;
+      return {
+        id,
+        file,
+        fileHandle,
+        name: file.name,
+        sizeBytes: file.size,
+        durationSec,
+        trimStart: 0,
+        trimEnd: durationSec,
+        formatName: format.name,
+        videoCodec: null,
+        videoCodecString: null,
+        width: null,
+        height: null,
+        fps: null,
+        videoDescriptionHex: null,
+        hasAudio: true,
+        audioCodec,
+        audioCodecString,
+        sampleRate,
+        channels,
+        canDecodeVideo: false,
+        canDecodeAudio,
+      };
+    }
+    if (!videoTrack) {
+      throw new Error(`No video track found in ${file.name}`);
     }
 
     const [

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   defaultUiMode,
   easyFormatDimensions,
+  guessEasyFormat,
   resolveEasyFormat,
   resolveExportConfig,
   resolveInitialUiMode,
+  resolveOutputKind,
   shouldPromptAdvanced,
   type AdvancedExportState,
 } from '../src/ui/viewMode';
@@ -55,8 +57,26 @@ describe('viewMode', () => {
       inbandHeaders: true,
       embedCaptions: true,
       forceExactResolution: true,
+      audioOnly: false,
     });
-    expect(resolveExportConfig('advanced', customAdv)).toBe(customAdv);
+    expect(resolveExportConfig('advanced', customAdv)).toEqual({ ...customAdv, audioOnly: false });
+  });
+
+  it('threads the Video/Audio output choice into both modes', () => {
+    expect(resolveOutputKind('audio')).toBe('audio');
+    expect(resolveOutputKind('video')).toBe('video');
+    expect(resolveOutputKind(null)).toBe('video');
+    expect(resolveOutputKind('junk')).toBe('video');
+    expect(resolveExportConfig('simple', customAdv, 'portrait', 'audio').audioOnly).toBe(true);
+    expect(resolveExportConfig('advanced', customAdv, 'landscape', 'audio').audioOnly).toBe(true);
+    expect(resolveExportConfig('simple', customAdv, 'portrait', 'video').audioOnly).toBe(false);
+  });
+
+  it('guesses Portrait/Landscape from the first clip shape', () => {
+    expect(guessEasyFormat(1080, 1920)).toBe('portrait');
+    expect(guessEasyFormat(1920, 1080)).toBe('landscape');
+    expect(guessEasyFormat(1080, 1080)).toBe('landscape');
+    expect(guessEasyFormat(0, 0)).toBeNull();
   });
 
   it('maps Easy Portrait/Landscape to exact output sizes', () => {

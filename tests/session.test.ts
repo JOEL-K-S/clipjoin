@@ -193,6 +193,7 @@ describe('resume-or-new-project decision', () => {
         savedAt: now - 1000,
         entries: [entry, { ...entry, name: 'b.mp4' }],
         format: 'portrait',
+        outputKind: 'audio',
         easyScreen: 'edit',
         focusedIndex: 1,
         uiMode: 'simple',
@@ -204,6 +205,7 @@ describe('resume-or-new-project decision', () => {
     if (decision.kind !== 'prompt') return;
     expect(decision.session).toMatchObject({
       format: 'portrait',
+      outputKind: 'audio',
       easyScreen: 'edit',
       focusedIndex: 1,
       interrupted: true,

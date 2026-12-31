@@ -25,6 +25,7 @@ export interface WorkerStartMessage {
   inbandHeaders?: boolean;
   embedCaptions?: boolean;
   exactResolution?: { width: number; height: number };
+  audioOnly?: boolean;
   saveHandle?: FileSystemFileHandle | null;
 }
 
@@ -191,6 +192,7 @@ self.addEventListener(
         inbandHeaders: msg.inbandHeaders,
         embedCaptions: msg.embedCaptions,
         exactResolution: msg.exactResolution,
+        audioOnly: msg.audioOnly,
         writableStream,
         signal: activeController.signal,
         onTelemetry: forwardTelemetry,

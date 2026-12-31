@@ -2,12 +2,19 @@ import {
   BufferTarget,
   MkvOutputFormat,
   Mp4OutputFormat,
+  OggOutputFormat,
   Output,
   StreamTarget,
   getFirstEncodableAudioCodec,
   type AudioCodec,
   type StreamTargetChunk,
 } from 'mediabunny';
+import {
+  chooseAudioOnlySpec,
+  runAudioOnlyExport,
+  withAudioExtension,
+  type AudioOnlySpec,
+} from './engine/audioOnly';
 import { analyzeCompatibility } from './probe';
 import { hasAnyMixCaptions } from './captions';
 import {
@@ -65,6 +72,12 @@ export interface MixOptions {
    * re-encodes (contain-fit on black) unless every clip already matches.
    */
   exactResolution?: { width: number; height: number };
+  /**
+   * Export only the sound: one re-encoded audio track (.m4a, or .ogg where
+   * AAC encoding is unavailable). Container/resolution/fps/captions and the
+   * exact-size guarantee don't apply; trims, gains and loudness do.
+   */
+  audioOnly?: boolean;
   writableStream?: FileSystemWritableFileStream | null;
   signal?: AbortSignal;
   onProgress?: (progress: MixProgress) => void;
@@ -95,6 +108,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     inbandHeaders = false,
     embedCaptions = true,
     exactResolution,
+    audioOnly = false,
     writableStream,
     signal,
     onProgress,
@@ -115,8 +129,9 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
   let useMode: UsedMode;
   let gains: number[] | undefined;
   let audioPlan: AudioReencodePlan | undefined;
+  let audioSpec: AudioOnlySpec | undefined;
   let inband = false;
-  const hasEmbeddedCaptions = embedCaptions && hasAnyMixCaptions(clips);
+  const hasEmbeddedCaptions = !audioOnly && embedCaptions && hasAnyMixCaptions(clips);
   const compat = analyzeCompatibility(clips);
   const refClip = clips[compat.referenceIndex] ?? clips[0];
   const emitProgress = makeProgressEmitter(startMs, totalDuration, () => bytesWritten, onProgress);
@@ -127,26 +142,36 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
       fadeSec,
       inbandHeaders,
       audioGain,
-      exactResolution: exactResolution
-        ? {
-            ...exactResolution,
-            allClipsMatch: clipsMatchExactSize(clips, exactResolution.width, exactResolution.height),
-          }
-        : undefined,
+      audioOnly,
+      exactResolution:
+        exactResolution && !audioOnly
+          ? {
+              ...exactResolution,
+              allClipsMatch: clipsMatchExactSize(clips, exactResolution.width, exactResolution.height),
+            }
+          : undefined,
     };
     const preflightError = preflightMix(clips, mode, compat, planOpts);
     if (preflightError) throw new Error(preflightError);
     useMode = chooseMixPlan(mode, compat, planOpts);
-    inband = usesInbandHeaders(mode, compat, planOpts);
+    inband = !audioOnly && usesInbandHeaders(mode, compat, planOpts);
 
     emitProgress('preparing', 0, 'Initializing output container…', 0);
+
+    if (audioOnly) {
+      // Codec choice decides the container (.m4a vs .ogg), so settle it
+      // before the output format is created below.
+      audioSpec = await chooseAudioOnlySpec(clips);
+    }
 
     if (matchLoudness && useMode !== 'copy') {
       emitProgress('preparing', 0, 'Measuring audio levels…', 0);
       // Measure each clip as it will be mixed: the export uses the reference's channel
       // count (re-encode) or the first audio clip's (audio-only plan).
       const audioRef = refClip.hasAudio ? refClip : clips.find((c) => c.hasAudio);
-      const outChannels = (useMode === 'audio' ? audioRef?.channels : refClip.channels) || 2;
+      const outChannels =
+        audioSpec?.channels ??
+        ((useMode === 'audio' ? audioRef?.channels : refClip.channels) || 2);
       gains = await computeLoudnessGains(clips, compat.referenceIndex, signal, onTelemetry, outChannels);
     }
     if (audioGain && useMode !== 'copy') {
@@ -173,12 +198,15 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
         fadeSec: mode === 'copy' ? 0 : fadeSec,
         streamedToDisk: Boolean(writableStream),
         audioReencode: audioPlan ? audioPlan.codec : null,
+        audioOnly,
+        audioOnlyCodec: audioSpec ? audioSpec.codec : null,
         targetResolution,
         targetFps,
         quality,
-        exactResolution: exactResolution
-          ? `${exactResolution.width}x${exactResolution.height}`
-          : null,
+        exactResolution:
+          exactResolution && !audioOnly
+            ? `${exactResolution.width}x${exactResolution.height}`
+            : null,
       },
     });
   } catch (err) {
@@ -204,16 +232,35 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     if (end > bytesWritten) bytesWritten = end;
   });
 
-  const format =
-    container === 'mkv'
+  const format = audioSpec
+    ? audioSpec.codec === 'opus'
+      ? new OggOutputFormat()
+      : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' })
+    : container === 'mkv'
       ? new MkvOutputFormat()
       : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' });
+  // The suggested name may carry a video extension; the audio file gets its own.
+  const outputFileName = audioSpec
+    ? withAudioExtension(suggestedFileName, audioSpec.extension)
+    : suggestedFileName;
 
   const output = new Output({ format, target });
   let segments: MixSegment[] = [];
 
   try {
-    if (useMode === 'copy' || useMode === 'audio') {
+    if (useMode === 'audio-only' && audioSpec) {
+      segments = await runAudioOnlyExport(
+        clips,
+        output,
+        audioSpec,
+        totalDuration,
+        signal,
+        (pct, stage, processedSec) => emitProgress('reencoding', pct, stage, processedSec),
+        gains,
+        mode === 'copy' ? 0 : fadeSec,
+        onTelemetry,
+      );
+    } else if (useMode === 'copy' || useMode === 'audio') {
       onTelemetry?.({
         event: 'packet_copy_start',
         timings: { totalDurationSec: Number(totalDuration.toFixed(2)), clipCount: clips.length },
@@ -289,11 +336,12 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     emitProgress('done', 100, `Done in ${elapsedSec.toFixed(1)}s`, totalDuration);
 
     if (target instanceof BufferTarget) {
-      const mimeType = container === 'mkv' ? 'video/x-matroska' : 'video/mp4';
+      const mimeType =
+        audioSpec?.mimeType ?? (container === 'mkv' ? 'video/x-matroska' : 'video/mp4');
       const blob = new Blob([target.buffer!], { type: mimeType });
       return {
         usedMode: useMode,
-        fileName: suggestedFileName,
+        fileName: outputFileName,
         bytesWritten: blob.size,
         elapsedSec,
         blob,
@@ -306,7 +354,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
 
     return {
       usedMode: useMode,
-      fileName: suggestedFileName,
+      fileName: outputFileName,
       bytesWritten,
       elapsedSec,
       streamedToDisk: true,

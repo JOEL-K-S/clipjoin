@@ -309,3 +309,65 @@ describe('decodeBlockersForPlan (Dolby ec-3 audio)', () => {
     expect(decodeBlockersForPlan(sameId, 'reencode', analyzeCompatibility(sameId))).toHaveLength(1);
   });
 });
+
+describe('audio-only plan', () => {
+  it('always re-encodes audio, even when lossless copy would work', () => {
+    const clips = [makeClip({ name: 'a.mp4' }), makeClip({ name: 'b.mp4' })];
+    const compat = analyzeCompatibility(clips);
+    expect(chooseMixPlan('auto', compat)).toBe('copy');
+    expect(chooseMixPlan('auto', compat, { audioOnly: true })).toBe('audio-only');
+    expect(chooseMixPlan('copy', compat, { audioOnly: true })).toBe('audio-only');
+  });
+
+  it('blocks on undecodable audio (ec-3) but not undecodable video', () => {
+    const dolby = makeClip({
+      name: 'movie.mkv',
+      audioCodec: null,
+      audioCodecString: 'ec-3',
+      channels: 6,
+      canDecodeAudio: false,
+    });
+    const clips = [dolby, makeClip({ name: 'b.mp4' })];
+    const compat = analyzeCompatibility(clips);
+    expect(
+      decodeBlockersForPlan(clips, 'auto', compat, { audioOnly: true }).map((c) => c.name),
+    ).toEqual(['movie.mkv']);
+    expect(preflightMix(clips, 'auto', compat, { audioOnly: true })).toMatch(/ec-3/);
+
+    const blind = [makeClip({ name: 'x.mp4', canDecodeVideo: false })];
+    expect(
+      decodeBlockersForPlan(blind, 'auto', analyzeCompatibility(blind), { audioOnly: true }),
+    ).toEqual([]);
+    expect(preflightMix(blind, 'auto', analyzeCompatibility(blind), { audioOnly: true })).toBeNull();
+  });
+
+  it('refuses a queue with no sound at all', () => {
+    const clips = [makeClip({ hasAudio: false }), makeClip({ hasAudio: false })];
+    const msg = preflightMix(clips, 'auto', analyzeCompatibility(clips), { audioOnly: true });
+    expect(msg).toMatch(/no sound/);
+  });
+
+  it('describes the audio-only plan', () => {
+    const clips = [makeClip()];
+    const plan = describeExportPlan('auto', analyzeCompatibility(clips), { audioOnly: true });
+    expect(plan.kind).toBe('audio');
+    expect(plan.label).toBe('Audio only');
+  });
+});
+
+describe('pure audio files', () => {
+  it('cannot export as video, but export fine as audio', () => {
+    const song = makeClip({
+      name: 'song.mp3',
+      width: null,
+      height: null,
+      videoCodec: null,
+      canDecodeVideo: false,
+      audioCodec: 'mp3',
+    });
+    const clips = [song, makeClip({ name: 'clip.mp4' })];
+    const compat = analyzeCompatibility(clips);
+    expect(preflightMix(clips, 'auto', compat)).toMatch(/no picture/);
+    expect(preflightMix(clips, 'auto', compat, { audioOnly: true })).toBeNull();
+  });
+});

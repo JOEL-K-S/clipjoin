@@ -131,8 +131,9 @@ export interface MixSegment {
 /**
  * copy: everything packet-copied. audio: video packet-copied, audio re-encoded.
  * reencode: everything decoded and re-encoded.
+ * audio-only: no video track at all; the trimmed sequence as an audio file.
  */
-export type UsedMode = 'copy' | 'audio' | 'reencode';
+export type UsedMode = 'copy' | 'audio' | 'reencode' | 'audio-only';
 
 export interface MixResult {
   usedMode: UsedMode;

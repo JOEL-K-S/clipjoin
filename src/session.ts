@@ -4,6 +4,7 @@ import type { CaptionCue, ClipMetadata, TrimRange } from './types';
 export type SessionUiMode = 'simple' | 'advanced';
 export type SessionEasyFormat = 'portrait' | 'landscape';
 export type SessionEasyScreen = 'format' | 'add' | 'edit' | 'merge';
+export type SessionOutputKind = 'video' | 'audio';
 
 /** A saved project older than this is treated as expired and cleared silently. */
 export const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -30,6 +31,8 @@ export interface SavedSession {
   savedAt: number;
   entries: SessionEntry[];
   format?: SessionEasyFormat;
+  /** Video vs audio-only output, chosen on the Preview/Export screen. */
+  outputKind?: SessionOutputKind;
   easyScreen?: SessionEasyScreen;
   /** Index into entries of the clip open in the focused editor, if any. */
   focusedIndex?: number | null;
@@ -54,6 +57,7 @@ export interface SessionSummary {
   keptDurationSec: number | null;
   names: string[];
   format: SessionEasyFormat | null;
+  outputKind: SessionOutputKind | null;
   easyScreen: SessionEasyScreen | null;
   uiMode: SessionUiMode | null;
   savedAt: number;
@@ -175,6 +179,8 @@ export function sessionResumeDecision(raw: unknown, now = Date.now()): ResumeDec
 
   const format =
     raw.format === 'portrait' || raw.format === 'landscape' ? raw.format : undefined;
+  const outputKind =
+    raw.outputKind === 'video' || raw.outputKind === 'audio' ? raw.outputKind : undefined;
   const easyScreen =
     raw.easyScreen === 'format' ||
     raw.easyScreen === 'add' ||
@@ -199,6 +205,7 @@ export function sessionResumeDecision(raw: unknown, now = Date.now()): ResumeDec
       savedAt,
       entries,
       ...(format ? { format } : {}),
+      ...(outputKind ? { outputKind } : {}),
       ...(easyScreen ? { easyScreen } : {}),
       focusedIndex,
       ...(uiMode ? { uiMode } : {}),
@@ -311,6 +318,7 @@ export function summarizeSession(s: SavedSession): SessionSummary {
     keptDurationSec: known ? kept : null,
     names: s.entries.map((e) => e.name),
     format: s.format ?? null,
+    outputKind: s.outputKind ?? null,
     easyScreen: s.easyScreen ?? null,
     uiMode: s.uiMode ?? null,
     savedAt: s.savedAt,

@@ -11,6 +11,30 @@ export type UiMode = 'simple' | 'advanced';
 /** Easy-mode output shape: Portrait 9:16 for phones/Reels, Landscape 16:9 for TV/YouTube. */
 export type EasyFormat = 'portrait' | 'landscape';
 
+/**
+ * What the export makes: the video, or just its sound. Chosen at the end
+ * (Preview screen / Advanced Export settings), never at the start — the
+ * add/trim journey is identical either way.
+ */
+export type OutputKind = 'video' | 'audio';
+
+/** Parse a persisted output kind, defaulting to Video. */
+export function resolveOutputKind(stored: string | null | undefined): OutputKind {
+  return stored === 'audio' ? 'audio' : 'video';
+}
+
+/**
+ * Smart format default: when the first video clip lands in a Video project
+ * and the user hasn't picked a shape themselves, match the clip — Portrait
+ * for tall clips, Landscape otherwise. A manual switch always wins and
+ * stops further guessing for that project. Null when shape is unknown
+ * (audio files), meaning "leave the current format alone".
+ */
+export function guessEasyFormat(width: number, height: number): EasyFormat | null {
+  if (!width || !height) return null;
+  return height > width ? 'portrait' : 'landscape';
+}
+
 export interface AdvancedExportState {
   mode: MixMode;
   container: OutputContainer;
@@ -21,6 +45,8 @@ export interface AdvancedExportState {
   fadeSec: number;
   inbandHeaders: boolean;
   embedCaptions: boolean;
+  /** Export only the sound (.m4a/.ogg); shape/container/resolution don't apply. */
+  audioOnly?: boolean;
   /**
    * Easy mode only: guarantee the output is exactly the format's size
    * (1080x1920 portrait / 1920x1080 landscape), re-encoding when needed.
@@ -72,6 +98,7 @@ export function resolveExportConfig(
   uiMode: UiMode,
   adv: AdvancedExportState,
   easyFormat: EasyFormat = 'landscape',
+  outputKind: OutputKind = 'video',
 ): AdvancedExportState {
   if (uiMode === 'simple') {
     return {
@@ -85,7 +112,8 @@ export function resolveExportConfig(
       inbandHeaders: true,
       embedCaptions: true,
       forceExactResolution: true,
+      audioOnly: outputKind === 'audio',
     };
   }
-  return adv;
+  return { ...adv, audioOnly: outputKind === 'audio' };
 }
