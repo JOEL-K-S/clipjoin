@@ -81,6 +81,27 @@ export function previewElapsedAt(
   return segment.offset + inside;
 }
 
+/**
+ * Inverse of previewElapsedAt, for the seeker: which segment a point on the
+ * finished-video timeline falls in, and the source time inside that clip.
+ * Clamped to the sequence; the exact end maps to the last segment's end.
+ */
+export function previewSegmentAtTime(
+  segments: PreviewSegment[],
+  elapsedSec: number,
+): { index: number; sourceTime: number } | null {
+  if (segments.length === 0) return null;
+  const total = previewTotalDuration(segments);
+  const at = Math.min(total, Math.max(0, elapsedSec));
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (at < seg.offset + seg.duration || i === segments.length - 1) {
+      return { index: i, sourceTime: seg.start + Math.min(seg.duration, at - seg.offset) };
+    }
+  }
+  return null;
+}
+
 /** 0..1 progress through one segment at a source time. */
 export function previewSegmentProgress(segment: PreviewSegment, sourceTimeSec: number): number {
   if (segment.duration <= 0) return 1;

@@ -214,7 +214,6 @@ import {
   editNextBtn,
   editNextHint,
   mergeBackBtn,
-  easyMergeSummary,
   easyOutputSwitch,
   easyOutputNote,
   easyQuality,
@@ -229,8 +228,10 @@ import {
   easyPreviewPlayBtn,
   easyPreviewRestartBtn,
   easyPreviewNote,
-  easyPreviewTime,
-  easyPreviewClip,
+  easyPreviewTimeCurrent,
+  easyPreviewTimeEnd,
+  easyPreviewSeek,
+  mixEstimate,
   easyFormatTitle,
   easyAddTitle,
   easyEditTitle,
@@ -275,6 +276,7 @@ import { expandClipRanges, getRanges, setRanges, suggestNextRange } from './trim
 import {
   buildPreviewSequence,
   previewElapsedAt,
+  previewSegmentAtTime,
   previewSegmentProgress,
   previewTotalDuration,
   type PreviewSegment,
@@ -468,7 +470,7 @@ function setEasyQuality(choice: EasyQualityChoice): void {
   void canEncodeVideoSize(dims.width, dims.height).then((ok) => {
     if (ok || token !== qualityCheckToken || selectedEasyQuality !== 'original' || isBusy) return;
     selectedEasyQuality = '1080';
-    qualityCapabilityNote = `This device can't make ${qualityTierLabel(tier)} video, so 1080 is selected — smaller & faster.`;
+    qualityCapabilityNote = `This device can't make ${qualityTierLabel(tier)} — 1080 selected.`;
     snapCache.clear();
     renderQueue();
     scheduleProjectSave();
@@ -631,7 +633,7 @@ function applyUiMode(mode: UiMode, persist = false): void {
     btn.classList.toggle('is-active', on);
     btn.setAttribute('aria-checked', String(on));
   });
-  const mixLabel = mixBtn.querySelector('span');
+  const mixLabel = mixBtn.querySelector('.mix-label');
   if (mixLabel) {
     mixLabel.textContent =
       mode === 'simple'
@@ -1575,6 +1577,7 @@ function updateEstimateUI(): void {
   if (clips.length < 1) {
     estimateRow.style.display = 'none';
     planBadge.style.display = 'none';
+    mixEstimate.textContent = '';
     updateNamePreview();
     return;
   }
@@ -1583,6 +1586,8 @@ function updateEstimateUI(): void {
     ? 'Finished audio size (approx.)'
     : 'Finished video size (approx.)';
   estimateVal.textContent = estimateOutputBytes().label;
+  // Easy Preview is one clean page: the size rides on the Merge button.
+  mixEstimate.textContent = estimateOutputBytes().label.replace(/\s*\(.*\)$/, '');
   updatePlanBadge();
   updateNamePreview();
 }
@@ -2175,16 +2180,33 @@ function finalPreviewSignature(): string {
   );
 }
 
+/** Short seeker label: 0:12, or 1:02:03 past an hour. */
+function fmtPreviewTime(sec: number): string {
+  const rounded = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(rounded / 3600);
+  const m = Math.floor((rounded % 3600) / 60);
+  const ss = String(rounded % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+let finalPreviewScrubbing = false;
+
 function updateFinalPreviewProgress(): void {
   const { segments, index } = finalPreview;
   const total = previewTotalDuration(segments);
   const elapsed = finalPreview.ended
     ? total
     : previewElapsedAt(segments, index, easyPreviewVideo.currentTime || 0);
-  easyPreviewTime.textContent = `${fmtDuration(elapsed)} / ${fmtDuration(total)}`;
-  const current = segments[index];
-  easyPreviewClip.textContent = current ? current.clipName : '';
-  easyPreviewClip.title = current ? current.clipName : '';
+  easyPreviewTimeCurrent.textContent = fmtPreviewTime(elapsed);
+  easyPreviewTimeEnd.textContent = fmtPreviewTime(total);
+  if (!finalPreviewScrubbing) {
+    easyPreviewSeek.value = String(total > 0 ? Math.round((elapsed / total) * 1000) : 0);
+  }
+  easyPreviewSeek.disabled = isBusy || segments.length === 0;
+  easyPreviewSeek.setAttribute(
+    'aria-valuetext',
+    `${fmtPreviewTime(elapsed)} of ${fmtPreviewTime(total)}`,
+  );
   easyPreviewSegments.querySelectorAll<HTMLElement>('.easy-preview-seg-fill').forEach((fill, i) => {
     const seg = segments[i];
     const progress = !seg
@@ -2256,7 +2278,7 @@ function failFinalPreviewSegment(segment: PreviewSegment, token: number): void {
   if (token !== finalPreview.token) return;
   finalPreview.token++;
   finalPreview.failedClipIds.add(segment.clipId);
-  easyPreviewNote.textContent = `Preview can't play “${segment.clipName}” in this browser — making the video may still work.`;
+  easyPreviewNote.textContent = "Preview can't play one clip here — making the video may still work.";
   easyPreviewNote.hidden = false;
   const next = finalPreview.segments.findIndex(
     (s, i) => i > finalPreview.index && !finalPreview.failedClipIds.has(s.clipId),
@@ -2274,7 +2296,7 @@ function failFinalPreviewSegment(segment: PreviewSegment, token: number): void {
   loadFinalPreviewSegment(next, true);
 }
 
-function loadFinalPreviewSegment(index: number, autoplay: boolean): void {
+function loadFinalPreviewSegment(index: number, autoplay: boolean, startAt?: number): void {
   const segment = finalPreview.segments[index];
   if (!segment) {
     finishFinalPreview();
@@ -2295,7 +2317,7 @@ function loadFinalPreviewSegment(index: number, autoplay: boolean): void {
   const seekAndPlay = () => {
     if (token !== finalPreview.token) return;
     try {
-      easyPreviewVideo.currentTime = segment.start;
+      easyPreviewVideo.currentTime = startAt ?? segment.start;
     } catch {
       // Seeking can throw before metadata; the play attempt below surfaces it.
     }
@@ -2304,7 +2326,17 @@ function loadFinalPreviewSegment(index: number, autoplay: boolean): void {
     // no fresh 'playing' event fires to clear the loading flag.
     finalPreview.loading = false;
     updateFinalPreviewUI();
-    if (!autoplay || !finalPreview.playing) return;
+    if (!autoplay || !finalPreview.playing) {
+      // Scrubbing while paused: reveal the frame at the seek point.
+      if (startAt !== undefined) {
+        easyPreviewVideo.addEventListener(
+          'seeked',
+          () => easyPreviewStage.classList.add('has-frame'),
+          { once: true },
+        );
+      }
+      return;
+    }
     startFinalPreviewRaf();
     easyPreviewVideo.play().catch((err: unknown) => {
       if (token !== finalPreview.token) return;
@@ -2469,6 +2501,43 @@ function syncFinalPreview(): void {
 
 easyPreviewStage.addEventListener('click', toggleFinalPreview);
 easyPreviewRestartBtn.addEventListener('click', restartFinalPreview);
+
+/** Seeker: jump anywhere in the finished sequence, playing or paused. */
+function seekFinalPreviewTo(elapsedSec: number): void {
+  const target = previewSegmentAtTime(finalPreview.segments, elapsedSec);
+  if (!target || isBusy) return;
+  audioPreview.stop();
+  finalPreview.failedClipIds.delete(finalPreview.segments[target.index].clipId);
+  finalPreview.ended = false;
+  finalPreview.started = true;
+  const wasPlaying = finalPreview.playing;
+  if (
+    target.index === finalPreview.index &&
+    finalPreview.currentClipId === finalPreview.segments[target.index].clipId &&
+    easyPreviewVideo.readyState >= 1
+  ) {
+    try {
+      easyPreviewVideo.currentTime = target.sourceTime;
+    } catch {
+      // Seeking can throw before metadata; load path below recovers.
+      loadFinalPreviewSegment(target.index, wasPlaying, target.sourceTime);
+    }
+    updateFinalPreviewUI();
+    return;
+  }
+  loadFinalPreviewSegment(target.index, wasPlaying, target.sourceTime);
+  if (wasPlaying) startFinalPreviewRaf();
+}
+
+easyPreviewSeek.addEventListener('input', () => {
+  finalPreviewScrubbing = true;
+  const total = previewTotalDuration(finalPreview.segments);
+  seekFinalPreviewTo((Number(easyPreviewSeek.value) / 1000) * total);
+});
+easyPreviewSeek.addEventListener('change', () => {
+  finalPreviewScrubbing = false;
+  updateFinalPreviewProgress();
+});
 easyPreviewVideo.addEventListener('playing', () => {
   finalPreview.loading = false;
   easyPreviewStage.classList.add('has-frame');
@@ -2545,7 +2614,7 @@ function updateEasyWizard(totalDur: number): void {
   });
   easyOutputNote.hidden = !(clips.length > 0 && (!queueHasAudio || pureAudio));
   easyOutputNote.textContent = pureAudio
-    ? 'Audio files have no picture, so this project stays audio.'
+    ? 'Audio files have no picture — stays audio.'
     : 'These videos have no sound.';
   outputKindSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((btn) => {
     const on = btn.dataset.value === selectedOutputKind;
@@ -2570,7 +2639,7 @@ function updateEasyWizard(totalDur: number): void {
   easyQuality.hidden = !showQuality;
   easyQuality.classList.toggle('is-reserved', showQuality && audioOnlySelected());
   if (showQuality) {
-    easyQualityOriginalName.textContent = `${qualityTierLabel(highestTier)} · Original quality`;
+    easyQualityOriginalName.textContent = qualityTierLabel(highestTier);
     easyQualityOriginalSize.textContent = estimateOutputBytes('original').label.replace(
       /\s*\(.*\)$/,
       '',
@@ -2590,7 +2659,7 @@ function updateEasyWizard(totalDur: number): void {
     if (selectedEasyQuality === 'original' && sourceExceeds4k(clips)) {
       notes.push('Original quality is capped at 4K.');
     }
-    easyQualityNote.hidden = notes.length === 0;
+    easyQualityNote.hidden = notes.length === 0 || audioOnlySelected();
     easyQualityNote.textContent = notes.join(' ');
   }
 
@@ -2657,45 +2726,11 @@ function updateEasyWizard(totalDur: number): void {
   editNextHint.textContent = clips.length >= 1 ? '' : 'Add a video';
   editBackBtn.disabled = isBusy;
 
-  // Merge screen: visual sequence, format, length, approx size.
-  const dims = easyQualityDimensions(selectedEasyFormat, effectiveQualityTier());
-  const chips = clips
-    .map(
-      (c, i) =>
-        `${i > 0 ? '<span class="easy-join" aria-hidden="true"><svg class="sf" viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11"/></svg></span>' : ''}<span class="easy-merge-chip" title="${escapeHtml(c.name)}">${thumbHtml(c)}<span class="easy-thumb-dur">${fmtDuration(clipTrimmedDuration(c))}</span></span>`,
-    )
-    .join('');
-  easyMergeSummary.innerHTML = `
-    <div class="easy-merge-strip">${chips || THUMB_PLACEHOLDER}</div>
-    <div class="easy-merge-meta">
-      ${
-        audioOnlySelected()
-          ? `<span class="easy-meta-pill is-audio-only">
-        <svg class="sf" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5V6l10-2v11.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>
-        Audio only · M4A
-      </span>`
-          : `<span class="easy-meta-pill is-format-${selectedEasyFormat}">
-        <span class="format-shape-mini format-shape-mini-${selectedEasyFormat}" aria-hidden="true"></span>
-        ${selectedEasyFormat === 'portrait' ? 'Portrait' : 'Landscape'} ${dims.width}×${dims.height}
-      </span>`
-      }
-      <span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v4l2.5 2"/></svg>${fmtDuration(totalDur)}</span>
-      ${clips.length >= 1 ? `<span class="easy-meta-pill"><svg class="sf" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9m0 0-3-3m3 3 3-3M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>${escapeHtml(estimateOutputBytes().label)}</span>` : ''}
-    </div>`;
+  // Merge screen: stage + seeker + switches + back/Merge only.
   mergeBackBtn.disabled = isBusy;
   syncFinalPreview();
-  const mergeTitleText = easyMergeTitle.querySelector('span');
-  if (mergeTitleText) mergeTitleText.textContent = 'Preview';
-  easyMergeSummary.setAttribute(
-    'aria-label',
-    audioOnlySelected()
-      ? 'Audio to export'
-      : clips.length === 1
-        ? 'Your video'
-        : 'Videos to merge',
-  );
   if (currentUiMode === 'simple') {
-    const mixLabel = mixBtn.querySelector('span');
+    const mixLabel = mixBtn.querySelector('.mix-label');
     if (mixLabel) {
       mixLabel.textContent = audioOnlySelected()
         ? 'Make audio'
@@ -5321,7 +5356,7 @@ setupSegmented<QualityPreset>(qualitySegmented, (val) => {
 });
 setupSegmented<OutputKind>(outputKindSegmented, (val) => {
   setOutputKind(val);
-  const mixLabel = mixBtn.querySelector('span');
+  const mixLabel = mixBtn.querySelector('.mix-label');
   if (mixLabel && currentUiMode === 'advanced') {
     mixLabel.textContent = val === 'audio' ? 'Mix & Save Audio…' : 'Mix & Save Video…';
   }
