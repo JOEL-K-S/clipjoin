@@ -16,6 +16,19 @@ export default defineConfig({
   worker: {
     format: 'es',
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // Name the lazy MP3 encoder chunk so the PWA precache can skip it
+        // (it runtime-caches on first MP3 export instead of bloating the
+        // offline precache for everyone).
+        chunkFileNames: (info) =>
+          info.facadeModuleId?.includes('mp3-encoder')
+            ? 'assets/mp3-encoder-[hash].js'
+            : 'assets/[name]-[hash].js',
+      },
+    },
+  },
   plugins: [
     VitePWA({
       registerType: 'autoUpdate',
@@ -53,6 +66,7 @@ export default defineConfig({
         skipWaiting: true,
         clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        globIgnores: ['**/*mp3-encoder-*.js'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         // Refreshing at / or any app path serves the precached shell offline.
         // Only the telemetry endpoint is excluded (and it is POST-only, so

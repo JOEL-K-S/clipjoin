@@ -153,7 +153,7 @@
         "No watermark, no sign-up, no upload",
         "Works offline after first load",
         "Large-file support with direct-to-disk saving in Chrome and Edge",
-        "Extract audio from video as M4A (video to audio converter)",
+        "Convert video to MP3 or M4A (extract audio from video)",
         "Merge MP3, songs, voice notes and WhatsApp voice messages",
         "Batch add a saved intro and outro to many YouTube videos",
         "Trim videos for WhatsApp Status, Reels and Shorts",
@@ -217,7 +217,7 @@
           "name": "Can I extract audio from a video or merge songs?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Choose Audio to extract audio from a video as an M4A file, or merge songs, voice notes and audio files (MP3, M4A, WAV, OGG, Opus, FLAC) into one audio file. ClipJoin saves audio as M4A, not MP3."
+            "text": "Yes. Choose Audio to extract audio from a video as an MP3 or M4A file (video to MP3 converter), or merge songs, voice notes and audio files (MP3, M4A, WAV, OGG, Opus, FLAC) into one audio file. MP3 is the default because it plays everywhere; M4A makes a smaller file."
           }
         },
         {
@@ -249,7 +249,7 @@
           "name": "How do I extract audio from a video for free?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Open ClipJoin, choose Audio, add the video, trim if needed, and tap Make audio. ClipJoin is a free video to audio converter that saves the sound as an M4A file (not MP3), with no watermark and no upload. It is handy for saving a song, voice, lecture or podcast audio from a video."
+            "text": "Open ClipJoin, choose Audio, add the video, trim if needed, and tap Make audio. ClipJoin is a free video to MP3 converter (M4A also available) with no watermark and no upload. It is handy for saving a song, voice, lecture or podcast audio from a video."
           }
         },
         {
@@ -265,7 +265,7 @@
           "name": "Can I merge MP3 files, songs or WhatsApp voice messages?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. ClipJoin is also an audio joiner: merge MP3, M4A, WAV, OGG, Opus and FLAC files — join songs, podcast parts, lecture recordings, audiobook chapters or WhatsApp voice messages into one M4A audio file."
+            "text": "Yes. ClipJoin is also an audio joiner: merge MP3, M4A, WAV, OGG, Opus and FLAC files — join songs, podcast parts, lecture recordings, audiobook chapters or WhatsApp voice messages into one MP3 or M4A audio file."
           }
         }
       ]
@@ -681,6 +681,16 @@
             <span>Audio</span>
           </button>
         </div>
+        <div class="easy-audio-format" id="easyAudioFormat" hidden>
+          <div class="easy-quality-switch" role="radiogroup" aria-label="Audio format">
+            <button type="button" class="easy-quality-btn is-selected" data-audio-format="mp3" role="radio" aria-checked="true" title="MP3 — plays everywhere">
+              <span class="easy-quality-name">MP3</span>
+            </button>
+            <button type="button" class="easy-quality-btn" data-audio-format="m4a" role="radio" aria-checked="false" title="M4A — smaller file">
+              <span class="easy-quality-name">M4A</span>
+            </button>
+          </div>
+        </div>
         <div class="easy-quality" id="easyQuality" hidden>
           <div class="easy-quality-switch" role="radiogroup" aria-label="Export quality">
             <button type="button" class="easy-quality-btn" data-easy-quality="original" role="radio" aria-checked="false" title="Original quality">
@@ -706,7 +716,12 @@
           <button type="button" class="seg-btn is-active" data-value="video" aria-checked="true">Video</button>
           <button type="button" class="seg-btn" data-value="audio" aria-checked="false">Audio only</button>
         </div>
-        <p class="control-hint" id="outputKindHint">Audio only exports just the sound of the trimmed sequence as an M4A file (OGG where AAC encoding is unavailable). Shape, container and resolution don't apply.</p>
+        <p class="control-hint" id="outputKindHint">Audio only exports just the sound of the trimmed sequence as an MP3 file. Shape, container and resolution don't apply.</p>
+        <div class="segmented two-up" id="audioFormatSegmented" role="radiogroup" aria-label="Audio format">
+          <button type="button" class="seg-btn is-active" data-value="mp3" aria-checked="true">MP3</button>
+          <button type="button" class="seg-btn" data-value="m4a" aria-checked="false">M4A</button>
+        </div>
+        <p class="control-hint" id="audioFormatHint">MP3 plays everywhere (192 kbps stereo; surround becomes stereo). M4A is smaller and keeps surround (OGG where AAC encoding is unavailable).</p>
       </div>
 
       <div class="control-group adv-only">
@@ -905,7 +920,7 @@
         </article>
         <article class="info-card">
           <h3>Extract &amp; merge audio</h3>
-          <p>Use ClipJoin as a free video to audio converter: extract audio from a video and save a song or voice as an M4A file (MP3 files can be added, output is M4A). Or merge MP3 files, join songs, podcast parts, lecture recordings, audiobook chapters and WhatsApp voice messages into one audio file.</p>
+          <p>Use ClipJoin as a free video to audio converter: convert video to MP3 (or M4A): extract audio from a video and save a song or voice as an MP3 file that plays everywhere. Or merge MP3 files, join songs, podcast parts, lecture recordings, audiobook chapters and WhatsApp voice messages into one audio file.</p>
         </article>
         <article class="info-card">
           <h3>Add intro &amp; outro</h3>
@@ -929,13 +944,13 @@
         <details class="seo-faq-item"><summary>Which video formats can I merge?</summary><p>You can merge MP4, MOV, MKV and WebM videos, and the result is usually saved as one MP4 file. Audio files such as MP3, M4A and WAV can be merged in Audio mode.</p></details>
         <details class="seo-faq-item"><summary>Can I merge videos on my phone?</summary><p>Yes. ClipJoin works in the browser on Android phones, iPhones, tablets and computers. There is no app to install — just open the website and add your clips.</p></details>
         <details class="seo-faq-item"><summary>How do I merge videos for Instagram Reels or YouTube Shorts?</summary><p>Choose Video, add your clips, trim and reorder them, keep the portrait (9:16) shape, preview, then tap Merge. You get one portrait video ready for Reels, Shorts or WhatsApp Status.</p></details>
-        <details class="seo-faq-item"><summary>Can I extract audio from a video or merge songs?</summary><p>Yes. Choose Audio to extract audio from a video as an M4A file, or merge songs, voice notes and audio files (MP3, M4A, WAV, OGG, Opus, FLAC) into one audio file. ClipJoin saves audio as M4A, not MP3.</p></details>
+        <details class="seo-faq-item"><summary>Can I extract audio from a video or merge songs?</summary><p>Yes. Choose Audio to extract audio from a video as an MP3 or M4A file (video to MP3 converter), or merge songs, voice notes and audio files (MP3, M4A, WAV, OGG, Opus, FLAC) into one audio file. MP3 is the default because it plays everywhere; M4A makes a smaller file.</p></details>
         <details class="seo-faq-item"><summary>Can ClipJoin handle large or 4K videos?</summary><p>Yes, large files are supported and 4K clips can be exported in 4K or 1080p. Very large files work best in Chrome or Edge on a computer, and your device needs enough free storage for the finished file.</p></details>
         <details class="seo-faq-item"><summary>What is the best free tool to merge videos without watermark or upload?</summary><p>ClipJoin is a strong free choice: it merges and trims videos in your browser with no watermark, no sign-up and no upload, because files are processed on your own device. It works on Android, iPhone and computers, and offline after the first load.</p></details>
         <details class="seo-faq-item"><summary>How do I join videos on Android without installing an app?</summary><p>Open ClipJoin in Android Chrome, choose Video, add your clips, trim and drag them into order, preview, then tap Merge. No app install and no sign-up are needed — it is a video joiner that runs in the browser.</p></details>
-        <details class="seo-faq-item"><summary>How do I extract audio from a video for free?</summary><p>Open ClipJoin, choose Audio, add the video, trim if needed, and tap Make audio. ClipJoin is a free video to audio converter that saves the sound as an M4A file (not MP3), with no watermark and no upload. It is handy for saving a song, voice, lecture or podcast audio from a video.</p></details>
+        <details class="seo-faq-item"><summary>How do I extract audio from a video for free?</summary><p>Open ClipJoin, choose Audio, add the video, trim if needed, and tap Make audio. ClipJoin is a free video to MP3 converter (M4A also available) with no watermark and no upload. It is handy for saving a song, voice, lecture or podcast audio from a video.</p></details>
         <details class="seo-faq-item"><summary>Can I add an intro and outro to many YouTube videos?</summary><p>Yes. Save your intro and outro once in ClipJoin, reuse them on each new video, and use batch mode in Advanced to add the same intro and outro to many videos. You also get copy-ready YouTube chapters.</p></details>
-        <details class="seo-faq-item"><summary>Can I merge MP3 files, songs or WhatsApp voice messages?</summary><p>Yes. ClipJoin is also an audio joiner: merge MP3, M4A, WAV, OGG, Opus and FLAC files — join songs, podcast parts, lecture recordings, audiobook chapters or WhatsApp voice messages into one M4A audio file.</p></details>
+        <details class="seo-faq-item"><summary>Can I merge MP3 files, songs or WhatsApp voice messages?</summary><p>Yes. ClipJoin is also an audio joiner: merge MP3, M4A, WAV, OGG, Opus and FLAC files — join songs, podcast parts, lecture recordings, audiobook chapters or WhatsApp voice messages into one MP3 or M4A audio file.</p></details>
       </div>
       <p class="seo-foot">ClipJoin — free video merger and trimmer for India and the world. Merge videos online free, with no watermark and no upload.</p>
     </div>

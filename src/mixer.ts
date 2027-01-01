@@ -1,6 +1,7 @@
 import {
   BufferTarget,
   MkvOutputFormat,
+  Mp3OutputFormat,
   Mp4OutputFormat,
   OggOutputFormat,
   Output,
@@ -44,6 +45,7 @@ import type {
   MixResult,
   MixSegment,
   OutputContainer,
+  AudioFormat,
   QualityPreset,
   TargetFps,
   TargetResolution,
@@ -74,11 +76,14 @@ export interface MixOptions {
    */
   exactResolution?: { width: number; height: number };
   /**
-   * Export only the sound: one re-encoded audio track (.m4a, or .ogg where
-   * AAC encoding is unavailable). Container/resolution/fps/captions and the
-   * exact-size guarantee don't apply; trims, gains and loudness do.
+   * Export only the sound: one re-encoded audio track (MP3 by default, or
+   * M4A — .ogg where AAC encoding is unavailable). Container/resolution/
+   * fps/captions and the exact-size guarantee don't apply; trims, gains
+   * and loudness do.
    */
   audioOnly?: boolean;
+  /** Audio-only format when audioOnly is set. Default MP3. */
+  audioFormat?: AudioFormat;
   writableStream?: FileSystemWritableFileStream | null;
   /**
    * Decoder acceleration for re-encode. 'prefer-software' is the retry path
@@ -116,6 +121,7 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     embedCaptions = true,
     exactResolution,
     audioOnly = false,
+    audioFormat = 'mp3',
     writableStream,
     decoderAccel = 'no-preference',
     signal,
@@ -167,9 +173,9 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     emitProgress('preparing', 0, 'Initializing output container…', 0);
 
     if (audioOnly) {
-      // Codec choice decides the container (.m4a vs .ogg), so settle it
-      // before the output format is created below.
-      audioSpec = await chooseAudioOnlySpec(clips);
+      // Codec choice decides the container (.mp3 vs .m4a vs .ogg), so
+      // settle it before the output format is created below.
+      audioSpec = await chooseAudioOnlySpec(clips, audioFormat);
     }
 
     if (matchLoudness && useMode !== 'copy') {
@@ -254,9 +260,13 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
     });
 
     const format = audioSpec
-      ? audioSpec.codec === 'opus'
-        ? new OggOutputFormat()
-        : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' })
+      ? audioSpec.codec === 'mp3'
+        ? // Xing header needs a seek back to the start: buffered output
+          // only; streamed-to-disk stays append-only.
+          new Mp3OutputFormat({ xingHeader: !writableStream })
+        : audioSpec.codec === 'opus'
+          ? new OggOutputFormat()
+          : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' })
       : container === 'mkv'
         ? new MkvOutputFormat()
         : new Mp4OutputFormat({ fastStart: writableStream ? false : 'in-memory' });
@@ -266,6 +276,12 @@ export async function mixVideos(options: MixOptions): Promise<MixResult> {
       : suggestedFileName;
 
     const output = new Output({ format, target });
+    if (audioSpec) {
+      // ID3 title (MP3) / title tag (M4A) from the file name, for players
+      // that show tags instead of file names.
+      const title = outputFileName.replace(/\.[^.]+$/, '');
+      if (title) output.setMetadataTags({ title });
+    }
     let segments: MixSegment[] = [];
 
     try {

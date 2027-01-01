@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   audioOnlyBitrate,
   audioOnlyChannels,
+  audioOnlyChannelsForFormat,
   audioOnlyExtension,
   audioOnlyMimeType,
   audioOnlySampleRate,
   estimateAudioOnlyBytes,
   hasAnyAudio,
   isAudioFileName,
+  mp3DownmixesSurround,
+  mp3SampleRate,
   withAudioExtension,
 } from '../src/engine/audioOnly';
 import { makeClip } from './helpers';
@@ -61,6 +64,34 @@ describe('audioOnly helpers', () => {
     expect(bytes).toBeGreaterThan(1_400_000);
     expect(bytes).toBeLessThan(1_500_000);
     expect(estimateAudioOnlyBytes(0, 2)).toBe(0);
+  });
+
+  it('MP3 caps channels at stereo and flags surround downmix', () => {
+    expect(audioOnlyChannelsForFormat([makeClip({ channels: 6 })], 'mp3')).toBe(2);
+    expect(audioOnlyChannelsForFormat([makeClip({ channels: 6 })], 'm4a')).toBe(6);
+    expect(audioOnlyChannelsForFormat([makeClip({ channels: 1 })], 'mp3')).toBe(1);
+    expect(mp3DownmixesSurround([makeClip({ channels: 6 })])).toBe(true);
+    expect(mp3DownmixesSurround([makeClip({ channels: 2 })])).toBe(false);
+  });
+
+  it('MP3 bitrate, extension, mime and estimate', () => {
+    expect(audioOnlyBitrate(1, 'mp3')).toBe(128_000);
+    expect(audioOnlyBitrate(2, 'mp3')).toBe(192_000);
+    expect(audioOnlyExtension('mp3')).toBe('mp3');
+    expect(audioOnlyMimeType('mp3')).toBe('audio/mpeg');
+    // Surround estimate for MP3 uses the stereo bitrate, not 384k.
+    expect(estimateAudioOnlyBytes(60, 6, 'mp3')).toBe(estimateAudioOnlyBytes(60, 2, 'mp3'));
+    expect(estimateAudioOnlyBytes(60, 6, 'm4a')).toBeGreaterThan(
+      estimateAudioOnlyBytes(60, 6, 'mp3'),
+    );
+  });
+
+  it('snaps sample rates to MP3-supported values', () => {
+    expect(mp3SampleRate(48000)).toBe(48000);
+    expect(mp3SampleRate(96000)).toBe(48000);
+    expect(mp3SampleRate(44100)).toBe(44100);
+    expect(mp3SampleRate(22050)).toBe(22050);
+    expect(mp3SampleRate(16000)).toBe(16000);
   });
 
   it('recognizes pure audio files by name and type', () => {

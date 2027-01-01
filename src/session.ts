@@ -5,6 +5,8 @@ export type SessionUiMode = 'simple' | 'advanced';
 export type SessionEasyFormat = 'portrait' | 'landscape';
 export type SessionEasyScreen = 'format' | 'add' | 'edit' | 'merge';
 export type SessionOutputKind = 'video' | 'audio';
+/** Audio-only export format chosen on Preview / Export settings. */
+export type SessionAudioFormat = 'mp3' | 'm4a';
 /** Easy export quality: 1080 default, or the source's original class (1440/4K). */
 export type SessionEasyQuality = '1080' | 'original';
 
@@ -35,6 +37,7 @@ export interface SavedSession {
   format?: SessionEasyFormat;
   /** Video vs audio-only output, chosen on the Preview/Export screen. */
   outputKind?: SessionOutputKind;
+  audioFormat?: SessionAudioFormat;
   /** Easy quality choice from the Preview screen (only offered above 1080 sources). */
   easyQuality?: SessionEasyQuality;
   easyScreen?: SessionEasyScreen;
@@ -186,6 +189,8 @@ export function sessionResumeDecision(raw: unknown, now = Date.now()): ResumeDec
     raw.format === 'portrait' || raw.format === 'landscape' ? raw.format : undefined;
   const outputKind =
     raw.outputKind === 'video' || raw.outputKind === 'audio' ? raw.outputKind : undefined;
+  const audioFormat =
+    raw.audioFormat === 'mp3' || raw.audioFormat === 'm4a' ? raw.audioFormat : undefined;
   const easyQuality =
     raw.easyQuality === '1080' || raw.easyQuality === 'original' ? raw.easyQuality : undefined;
   const easyScreen =
@@ -213,6 +218,7 @@ export function sessionResumeDecision(raw: unknown, now = Date.now()): ResumeDec
       entries,
       ...(format ? { format } : {}),
       ...(outputKind ? { outputKind } : {}),
+      ...(audioFormat ? { audioFormat } : {}),
       ...(easyQuality ? { easyQuality } : {}),
       ...(easyScreen ? { easyScreen } : {}),
       focusedIndex,

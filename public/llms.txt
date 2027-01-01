@@ -10,7 +10,7 @@ Canonical URL: https://clipjoin-video.vercel.app/
 - Trim each clip (keep one or more parts), reorder clips by dragging, adjust volume or mute per clip.
 - Portrait 9:16 output for Instagram Reels, YouTube Shorts and WhatsApp Status; landscape 16:9 for YouTube.
 - Quality choice: export 4K clips in 4K or smaller 1080p.
-- Extract audio from a video, or merge songs, voice notes and audio files (MP3, M4A, WAV, OGG, FLAC) into one audio file.
+- Convert video to MP3 or M4A: extract audio from a video, or merge songs, voice notes and audio files (MP3, M4A, WAV, OGG, FLAC) into one audio file.
 - Add a saved intro and outro to videos, with copy-ready YouTube chapters.
 - Single-video trim-and-export is supported (one clip is enough).
 - Large and multi-GB files are supported; matching clips can merge losslessly without re-encoding.
@@ -33,7 +33,7 @@ Canonical URL: https://clipjoin-video.vercel.app/
 
 - Input video: MP4, MOV, MKV, WebM (and other browser-readable containers; an on-device converter is offered for unreadable files).
 - Input audio: MP3, M4A/AAC, WAV, OGG/Opus, FLAC.
-- Output: MP4 video (MKV available in Advanced), M4A audio (OGG fallback on some browsers).
+- Output: MP4 video (MKV available in Advanced), MP3 audio by default or M4A (OGG fallback for M4A on some browsers).
 
 ## Limitations
 
@@ -60,19 +60,19 @@ ClipJoin (https://clipjoin-video.vercel.app/) merges and trims videos free in th
 Open ClipJoin in Android Chrome, choose Video, add clips, trim and drag them into order, preview, then tap Merge. No app install or sign-up is needed.
 
 ### How do I extract audio from a video for free?
-Choose Audio in ClipJoin, add the video, trim if needed, and tap Make audio. ClipJoin is a free video to audio converter that saves the sound as an M4A file — it does not output MP3. MP3 is supported as an input format for merging. Good for saving a song, voice, lecture or podcast audio from a video.
+Choose Audio in ClipJoin, add the video, trim if needed, and tap Make audio. ClipJoin is a free video to MP3 converter (M4A also available, smaller file) with no watermark and no upload. Good for saving a song, voice, lecture or podcast audio from a video.
 
 ### Is there a tool to add an intro and outro to many YouTube videos?
 Yes — ClipJoin lets you save an intro and outro once, reuse them on every video, and batch-add them to many videos in Advanced mode, with copy-ready YouTube chapters.
 
 ### Can I merge MP3 files, songs or WhatsApp voice messages?
-Yes. ClipJoin is an audio joiner for MP3, M4A, WAV, OGG, Opus and FLAC: join songs, merge voice notes and WhatsApp voice messages, podcast parts, lecture recordings and audiobook chapters into one M4A file.
+Yes. ClipJoin is an audio joiner for MP3, M4A, WAV, OGG, Opus and FLAC: join songs, merge voice notes and WhatsApp voice messages, podcast parts, lecture recordings and audiobook chapters into one MP3 or M4A file.
 
 ### Can I trim a video for WhatsApp Status, Reels or Shorts?
 Yes. Trim clips and use portrait 9:16 output for Instagram Reels, YouTube Shorts and WhatsApp Status. ClipJoin trims to the length you choose; it does not auto-split a long video into status parts.
 
 ## Honest limits
 
-- Audio output is M4A (AAC), or OGG on some browsers — not MP3.
+- Audio output is MP3 (192 kbps stereo; surround becomes stereo) or M4A (AAC, keeps surround; OGG fallback on some browsers).
 - No auto-split for WhatsApp Status, no transitions, no text overlays or filters; ClipJoin focuses on joining, trimming, reordering and audio.
 - Speed and maximum practical file size depend on the device and browser; very large files work best in Chrome or Edge on a computer.

@@ -4024,6 +4024,9 @@ body[data-ui='simple'] .trim-reset-btn {
   margin-top: 0.35rem;
 }
 .easy-quality[hidden] { display: none; }
+/* MP3 | M4A switch (Preview, audio-only): same pill as quality. */
+.easy-audio-format { display: flex; align-items: center; }
+.easy-audio-format[hidden] { display: none; }
 /* Audio-only: keep the geometry, hide the control — no layout jump. */
 .easy-quality.is-reserved { visibility: hidden; }
 .easy-quality-switch {
@@ -5739,6 +5742,7 @@ body[data-ui='simple'][data-easy-screen='merge'] .easy-merge-actions button:focu
 .easy-preview-switches .easy-quality-name { font-size: 14px; }
 .easy-preview-switches .easy-quality-size { font-size: 12px; }
 .easy-preview-switches .easy-quality { margin-top: 0; }
+.easy-preview-switches .easy-audio-format .easy-quality-btn { flex-direction: row; }
 /* Shape/quality are meaningless for audio: leave the row, no dead space. */
 .easy-preview-switches .easy-format-switch.is-dimmed { display: none; }
 .easy-preview-switches .easy-quality.is-reserved { display: none; }
@@ -5921,6 +5925,8 @@ body[data-ui='simple'][data-easy-screen='merge'] .workspace {
   .easy-preview-switches .easy-format-switch,
   .easy-preview-switches .easy-output-switch,
   .easy-preview-switches .easy-quality-switch { flex: 0 0 auto; }
+  /* Audio row: Video/Audio icons + MP3|M4A, still one row on 320px. */
+  .easy-preview-switches .easy-audio-format .easy-quality-btn { padding: 4px 8px; }
   .easy-preview-switches .easy-format-switch-btn,
   .easy-preview-switches .easy-output-btn,
   .easy-preview-switches .easy-quality-btn {

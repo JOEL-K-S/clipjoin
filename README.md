@@ -2,7 +2,7 @@
 
 **Live App:** [https://clipjoin-video.vercel.app](https://clipjoin-video.vercel.app/)
 
-**ClipJoin is a free online video merger and video joiner**: combine videos into one MP4, trim and reorder clips, extract audio from a video, merge songs and voice notes, or add a saved intro and outro — with **no watermark, no sign-up and no upload**. Files are processed entirely on your device (phone, tablet or computer), it works offline after the first load, and portrait output is ready for Instagram Reels, YouTube Shorts and WhatsApp Status. Under the hood it is a zero-install, offline-capable web app that can also concatenate a saved **Intro** and **Outro** onto a **2-hour main video** losslessly, hosted on **Vercel** with **no Python and no FFmpeg installation required**.
+**ClipJoin is a free online video merger and video joiner**: combine videos into one MP4, trim and reorder clips, convert video to MP3 or M4A, merge songs and voice notes, or add a saved intro and outro — with **no watermark, no sign-up and no upload**. Files are processed entirely on your device (phone, tablet or computer), it works offline after the first load, and portrait output is ready for Instagram Reels, YouTube Shorts and WhatsApp Status. Under the hood it is a zero-install, offline-capable web app that can also concatenate a saved **Intro** and **Outro** onto a **2-hour main video** losslessly, hosted on **Vercel** with **no Python and no FFmpeg installation required**.
 
 **Suggested GitHub topics:** `video-merger` · `merge-videos` · `video-joiner` · `trim-video` · `extract-audio` · `no-watermark` · `offline` · `pwa` · `webcodecs` · `video-editor`
 

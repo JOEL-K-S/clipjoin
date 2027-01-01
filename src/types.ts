@@ -21,6 +21,8 @@ export type TargetResolution =
   | 'landscape-4k';
 export type TargetFps = 'match' | '24' | '30' | '60' | 'vfr';
 export type QualityPreset = 'compact' | 'balanced' | 'high';
+/** Audio-only export format: MP3 (plays everywhere) or M4A (AAC, smaller). */
+export type AudioFormat = 'mp3' | 'm4a';
 export type DiffTag = 'Codec' | 'SPS/PPS' | 'Res' | 'FPS' | 'Audio';
 
 /** A single subtitle cue stored in its source clip's timeline (seconds). */

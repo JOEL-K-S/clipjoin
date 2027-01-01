@@ -5,6 +5,7 @@ import {
   BlobSource,
   Input,
   Output,
+  canEncodeAudio,
   getFirstEncodableAudioCodec,
   type AudioCodec,
   type AudioSample,
@@ -12,19 +13,23 @@ import {
 import { createSilentSamples, resampleAudioSample } from './audio';
 import { effectiveClipDuration, throwIfAborted, wrapStageError } from './common';
 import { fadeFactor } from './fade';
-import type { ClipMetadata, MixSegment, TelemetryCallback } from '../types';
+import type { AudioFormat, ClipMetadata, MixSegment, TelemetryCallback } from '../types';
 
 /**
  * Audio-only export: the same trimmed sequence, but only the sound.
  * Always re-encoded (no packet-copy path) so trims, per-clip volume/mute,
  * loudness gains and fades behave exactly like the video export.
- * AAC in an MP4 container (.m4a) is preferred; browsers without an AAC
- * encoder (e.g. Chrome on Linux) fall back to Opus in Ogg (.ogg).
+ * MP3 is the default (it plays everywhere, including WhatsApp and old
+ * players) via Mediabunny's LAME encoder extension, lazy-loaded only when
+ * MP3 is chosen. M4A (AAC in MP4) is the smaller alternative; browsers
+ * without an AAC encoder (e.g. Chrome on Linux) fall back to Opus (.ogg).
  */
 
 export interface AudioOnlySpec {
+  /** What the user picked; codec may differ (M4A falls back to Opus). */
+  format: AudioFormat;
   codec: AudioCodec;
-  /** File extension without the dot: 'm4a' for AAC, 'ogg' for Opus. */
+  /** File extension without the dot: 'mp3', 'm4a' for AAC, 'ogg' for Opus. */
   extension: string;
   mimeType: string;
   sampleRate: number;
@@ -61,6 +66,26 @@ export function audioOnlyChannels(clips: AudioShape[]): number {
   return Math.min(6, Math.max(1, widest || 2));
 }
 
+/** Channels for a format: MP3 is mono/stereo only, so surround downmixes. */
+export function audioOnlyChannelsForFormat(clips: AudioShape[], format: AudioFormat): number {
+  const channels = audioOnlyChannels(clips);
+  return format === 'mp3' ? Math.min(2, channels) : channels;
+}
+
+/** True when MP3 export will fold surround sound down to stereo. */
+export function mp3DownmixesSurround(clips: AudioShape[]): boolean {
+  return audioOnlyChannels(clips) > 2;
+}
+
+const MP3_SAMPLE_RATES = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000];
+
+/** Nearest sample rate the MP3 format supports (caps at 48 kHz). */
+export function mp3SampleRate(rate: number): number {
+  return MP3_SAMPLE_RATES.reduce((best, r) =>
+    Math.abs(r - rate) < Math.abs(best - rate) ? r : best,
+  );
+}
+
 /** Output sample rate: the widest clip's rate, else the first audio rate, else 48 kHz. */
 export function audioOnlySampleRate(clips: AudioShape[]): number {
   const channels = audioOnlyChannels(clips);
@@ -69,19 +94,19 @@ export function audioOnlySampleRate(clips: AudioShape[]): number {
   return widest?.sampleRate ?? first?.sampleRate ?? 48000;
 }
 
-/** High-quality bitrate by channel count: 96k mono, 192k stereo, 384k surround. */
-export function audioOnlyBitrate(channels: number): number {
-  if (channels <= 1) return 96_000;
+/** High-quality bitrate: MP3 128k mono / 192k stereo; M4A 96k / 192k / 384k surround. */
+export function audioOnlyBitrate(channels: number, format: AudioFormat = 'm4a'): number {
+  if (channels <= 1) return format === 'mp3' ? 128_000 : 96_000;
   if (channels === 2) return 192_000;
   return 384_000;
 }
 
 export function audioOnlyExtension(codec: AudioCodec): string {
-  return codec === 'opus' ? 'ogg' : 'm4a';
+  return codec === 'mp3' ? 'mp3' : codec === 'opus' ? 'ogg' : 'm4a';
 }
 
 export function audioOnlyMimeType(codec: AudioCodec): string {
-  return codec === 'opus' ? 'audio/ogg' : 'audio/mp4';
+  return codec === 'mp3' ? 'audio/mpeg' : codec === 'opus' ? 'audio/ogg' : 'audio/mp4';
 }
 
 /** Swap whatever extension a suggested name carries for the audio one. */
@@ -91,33 +116,94 @@ export function withAudioExtension(fileName: string, extension: string): string 
 }
 
 /** Rough output size for the estimate pill: bitrate × duration + container slack. */
-export function estimateAudioOnlyBytes(durationSec: number, channels: number): number {
-  return Math.max(0, durationSec) * (audioOnlyBitrate(channels) / 8) * 1.02;
+export function estimateAudioOnlyBytes(
+  durationSec: number,
+  channels: number,
+  format: AudioFormat = 'm4a',
+): number {
+  const ch = format === 'mp3' ? Math.min(2, channels) : channels;
+  return Math.max(0, durationSec) * (audioOnlyBitrate(ch, format) / 8) * 1.02;
+}
+
+let mp3EncoderReady: Promise<void> | null = null;
+
+/**
+ * Load + register the LAME MP3 encoder, once per realm (page or worker).
+ * Dynamic import keeps ~0.5 MB out of the main bundle and the offline
+ * precache; the service worker runtime-caches it after first online use.
+ * A native MP3 encoder, where one exists, is left alone.
+ */
+export function ensureMp3Encoder(
+  channels: number,
+  sampleRate: number,
+): Promise<void> {
+  if (!mp3EncoderReady) {
+    mp3EncoderReady = (async () => {
+      if (await canEncodeAudio('mp3', { numberOfChannels: channels, sampleRate })) return;
+      const { registerMp3Encoder } = await import('@mediabunny/mp3-encoder');
+      registerMp3Encoder();
+    })().catch((err) => {
+      mp3EncoderReady = null; // allow a retry (e.g. back online)
+      throw err;
+    });
+  }
+  return mp3EncoderReady;
 }
 
 /**
  * Pick the audio codec/container this browser can actually encode.
- * AAC (.m4a) first — it plays everywhere — then Opus (.ogg).
+ * MP3 loads its encoder on demand; M4A tries AAC first, then Opus (.ogg).
  */
-export async function chooseAudioOnlySpec(clips: ClipMetadata[]): Promise<AudioOnlySpec> {
-  const channels = audioOnlyChannels(clips);
-  const sampleRate = audioOnlySampleRate(clips);
+export async function chooseAudioOnlySpec(
+  clips: ClipMetadata[],
+  format: AudioFormat = 'mp3',
+): Promise<AudioOnlySpec> {
+  const channels = audioOnlyChannelsForFormat(clips, format);
+  const rawRate = audioOnlySampleRate(clips);
+  const sampleRate = format === 'mp3' ? mp3SampleRate(rawRate) : rawRate;
+  if (format === 'mp3') {
+    try {
+      await ensureMp3Encoder(channels, sampleRate);
+    } catch {
+      throw new Error(
+        "The MP3 maker couldn't load (it downloads once, then works offline). " +
+          'Check your connection and try again, or switch to M4A.',
+      );
+    }
+    const codec = await getFirstEncodableAudioCodec(['mp3'], {
+      numberOfChannels: channels,
+      sampleRate,
+    });
+    if (!codec) {
+      throw new Error("This browser can't make MP3 files. Switch to M4A and try again.");
+    }
+    return {
+      format,
+      codec,
+      extension: audioOnlyExtension(codec),
+      mimeType: audioOnlyMimeType(codec),
+      sampleRate,
+      channels,
+      bitrate: audioOnlyBitrate(channels, format),
+    };
+  }
   const codec = await getFirstEncodableAudioCodec(['aac', 'opus'], {
     numberOfChannels: channels,
     sampleRate,
   });
   if (!codec) {
     throw new Error(
-      `This browser can't encode audio (AAC/OPUS, ${sampleRate} Hz, ${channels} ch). Try another browser.`,
+      `This browser can't encode audio (AAC/OPUS, ${sampleRate} Hz, ${channels} ch). Try MP3 or another browser.`,
     );
   }
   return {
+    format,
     codec,
     extension: audioOnlyExtension(codec),
     mimeType: audioOnlyMimeType(codec),
     sampleRate,
     channels,
-    bitrate: audioOnlyBitrate(channels),
+    bitrate: audioOnlyBitrate(channels, format),
   };
 }
 

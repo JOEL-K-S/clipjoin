@@ -1,5 +1,6 @@
 import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mixer';
 import type {
+  AudioFormat,
   ClipMetadata,
   MixMode,
   MixProgress,
@@ -26,6 +27,7 @@ export interface WorkerStartMessage {
   embedCaptions?: boolean;
   exactResolution?: { width: number; height: number };
   audioOnly?: boolean;
+  audioFormat?: AudioFormat;
   saveHandle?: FileSystemFileHandle | null;
   decoderAccel?: 'no-preference' | 'prefer-software';
 }
@@ -194,6 +196,7 @@ self.addEventListener(
         embedCaptions: msg.embedCaptions,
         exactResolution: msg.exactResolution,
         audioOnly: msg.audioOnly,
+        audioFormat: msg.audioFormat,
         writableStream,
         decoderAccel: msg.decoderAccel,
         signal: activeController.signal,

@@ -1,4 +1,4 @@
-import type { ClipMetadata, CompatibilityReport, MixMode, UsedMode } from '../types';
+import type { AudioFormat, ClipMetadata, CompatibilityReport, MixMode, UsedMode } from '../types';
 import { needsAudioFix, needsDecodeFix, undecodableAudioMessage } from './codecHelp';
 import { assertClipDecodable } from './common';
 
@@ -59,6 +59,8 @@ export interface PlanOptions {
    * undecodable audio blocks it and shape/container choices don't apply.
    */
   audioOnly?: boolean;
+  /** Audio-only format, for plan wording (MP3 default, or M4A). */
+  audioFormat?: AudioFormat;
 }
 
 /** True when every clip is already exactly `width`x`height`. */
@@ -232,7 +234,7 @@ export function describeExportPlan(
     return {
       kind: 'audio',
       label: 'Audio only',
-      detail: `Just the sound of the trimmed sequence, as a small audio file (M4A, or OGG where AAC encoding is unavailable).${extras ? ` ${extras}` : ''}`,
+      detail: `Just the sound of the trimmed sequence, as a small ${opts.audioFormat === 'm4a' ? 'M4A audio file (OGG where AAC encoding is unavailable)' : 'MP3 audio file'}.${extras ? ` ${extras}` : ''}`,
     };
   }
   if (mode === 'reencode') {
