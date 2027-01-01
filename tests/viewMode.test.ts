@@ -15,6 +15,7 @@ import {
   resolveInitialUiMode,
   reorderTargetIndex,
   reorderVisualOrder,
+  resolveAudioFormat,
   resolveOutputKind,
   resolveReorderLearned,
   resolveThumbnailEditLearned,
@@ -73,8 +74,13 @@ describe('viewMode', () => {
       embedCaptions: true,
       forceExactResolution: true,
       audioOnly: false,
+      audioFormat: 'mp3',
     });
-    expect(resolveExportConfig('advanced', customAdv)).toEqual({ ...customAdv, audioOnly: false });
+    expect(resolveExportConfig('advanced', customAdv)).toEqual({
+      ...customAdv,
+      audioOnly: false,
+      audioFormat: 'mp3',
+    });
   });
 
   it('threads the Video/Audio output choice into both modes', () => {
@@ -85,6 +91,20 @@ describe('viewMode', () => {
     expect(resolveExportConfig('simple', customAdv, 'portrait', 'audio').audioOnly).toBe(true);
     expect(resolveExportConfig('advanced', customAdv, 'landscape', 'audio').audioOnly).toBe(true);
     expect(resolveExportConfig('simple', customAdv, 'portrait', 'video').audioOnly).toBe(false);
+  });
+
+  it('defaults audio format to MP3 and threads the choice into both modes', () => {
+    expect(resolveAudioFormat(null)).toBe('mp3');
+    expect(resolveAudioFormat('mp3')).toBe('mp3');
+    expect(resolveAudioFormat('m4a')).toBe('m4a');
+    expect(resolveAudioFormat('junk')).toBe('mp3');
+    expect(
+      resolveExportConfig('simple', customAdv, 'portrait', 'audio', '1080', 'm4a').audioFormat,
+    ).toBe('m4a');
+    expect(
+      resolveExportConfig('advanced', customAdv, 'landscape', 'audio', '1080', 'm4a')
+        .audioFormat,
+    ).toBe('m4a');
   });
 
   it('guesses Portrait/Landscape from the first clip shape', () => {
@@ -170,6 +190,7 @@ describe('viewMode', () => {
     expect(resolveExportConfig('advanced', customAdv, 'portrait', 'video', '4k')).toEqual({
       ...customAdv,
       audioOnly: false,
+      audioFormat: 'mp3',
     });
   });
 

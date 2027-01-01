@@ -44,6 +44,7 @@ import { mixVideos, normalizeClipToReference, type TelemetryPayload } from './mi
 import {
   audioOnlyChannels,
   chooseAudioOnlySpec,
+  mp3DownmixesSurround,
   estimateAudioOnlyBytes,
   hasAnyAudio,
   isAudioFileName,
@@ -116,6 +117,7 @@ import {
   containerSegmented,
   outputKindSegmented,
   outputKindHint,
+  audioFormatSegmented,
   estimateLabel,
   downloadFallbackBtn,
   dropOverlay,
@@ -237,6 +239,7 @@ import {
   mergeBackBtn,
   easyOutputSwitch,
   easyOutputNote,
+  easyAudioFormat,
   easyQuality,
   easyQualityNote,
   easyQualityOriginalName,
@@ -271,6 +274,7 @@ import {
   resolveInitialUiMode,
   reorderTargetIndex,
   reorderVisualOrder,
+  resolveAudioFormat,
   resolveOutputKind,
   resolveReorderLearned,
   resolveThumbnailEditLearned,
@@ -280,6 +284,7 @@ import {
   someClipsBelowTier,
   sourceExceeds4k,
   type AdvancedExportState,
+  type AudioFormat,
   type EasyFormat,
   type EasyQualityChoice,
   type EasyQualityTier,
@@ -480,6 +485,33 @@ function audioOnlySelected(): boolean {
 }
 
 /**
+ * Audio-only file format. MP3 by default — it plays everywhere, including
+ * WhatsApp and old players; M4A is the smaller alternative. Remembered
+ * across visits and saved with the project, like the output kind.
+ */
+const AUDIO_FORMAT_KEY = 'cj-audio-format';
+let selectedAudioFormat: AudioFormat = (() => {
+  try {
+    return resolveAudioFormat(localStorage.getItem(AUDIO_FORMAT_KEY));
+  } catch {
+    return resolveAudioFormat(null);
+  }
+})();
+
+function setAudioFormat(format: AudioFormat): void {
+  if (isBusy || format === selectedAudioFormat) return;
+  selectedAudioFormat = format;
+  try {
+    localStorage.setItem(AUDIO_FORMAT_KEY, format);
+  } catch {
+    // choice just isn't remembered
+  }
+  snapCache.clear();
+  renderQueue();
+  scheduleProjectSave();
+}
+
+/**
  * Smart shape default: until the user picks Portrait/Landscape themselves
  * in this project, the first video clip decides (tall -> Portrait). Any
  * manual switch sets this and stops the guessing. Reset for a new project;
@@ -588,6 +620,7 @@ function activeExportConfig(
     selectedEasyFormat,
     selectedOutputKind,
     effectiveQualityTier(qualityChoice),
+    selectedAudioFormat,
   );
 }
 
@@ -913,7 +946,7 @@ function setupSegmented<T extends string>(container: HTMLElement, onChange: (val
 }
 
 function setSegmentedDisabled(disabled: boolean): void {
-  [uiModeSegmented, modeSegmented, containerSegmented, outputKindSegmented, resSegmented, fpsSegmented, qualitySegmented].forEach(
+  [uiModeSegmented, modeSegmented, containerSegmented, outputKindSegmented, audioFormatSegmented, resSegmented, fpsSegmented, qualitySegmented].forEach(
     (group) => {
       group.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
         b.disabled = disabled;
@@ -943,9 +976,9 @@ function outputFileName(): string {
       date: new Date(),
       clips: clips.length,
     },
-    // Audio-only names carry the audio extension; the export flow swaps in
-    // .ogg if this browser turns out to lack an AAC encoder.
-    cfg.audioOnly ? 'm4a' : cfg.container,
+    // Audio-only names carry the chosen format's extension; the export
+    // flow swaps in .ogg if M4A's AAC encoder turns out to be missing.
+    cfg.audioOnly ? (cfg.audioFormat ?? 'mp3') : cfg.container,
   );
 }
 
@@ -1613,7 +1646,11 @@ function estimateOutputBytes(
   const cfg = activeExportConfig(qualityChoice);
   if (cfg.audioOnly) {
     const totalDur = clips.reduce((acc, c) => acc + clipTrimmedDuration(c), 0);
-    const bytes = estimateAudioOnlyBytes(totalDur, audioOnlyChannels(clips));
+    const bytes = estimateAudioOnlyBytes(
+      totalDur,
+      audioOnlyChannels(clips),
+      cfg.audioFormat ?? 'mp3',
+    );
     return { bytes, label: `~${fmtSize(bytes)} (Audio)` };
   }
   const willReencode =
@@ -1694,7 +1731,7 @@ function updatePlanBadge(): void {
   if (currentUiMode === 'simple') {
     if (audioOnlySelected()) {
       planLabel.textContent = 'Ready — audio only, small file';
-      planDetail.textContent = 'Just the sound of your trimmed sequence, as an M4A audio file.';
+      planDetail.textContent = `Just the sound of your trimmed sequence, as an ${selectedAudioFormat.toUpperCase()} audio file.`;
       return;
     }
     planLabel.textContent =
@@ -2824,7 +2861,33 @@ function updateEasyWizard(totalDur: number): void {
     ? 'This queue contains audio files with no picture, so output stays audio-only.'
     : clips.length > 0 && !queueHasAudio
       ? 'These videos have no sound, so audio-only export is unavailable.'
-      : "Audio only exports just the sound of the trimmed sequence as an M4A file (OGG where AAC encoding is unavailable). Shape, container and resolution don't apply.";
+      : `Audio only exports just the sound of the trimmed sequence as an ${selectedAudioFormat.toUpperCase()} file${selectedAudioFormat === 'm4a' ? ' (OGG where AAC encoding is unavailable)' : ''}. Shape, container and resolution don't apply.`;
+  // MP3 | M4A switch: Preview (Easy) and Export settings (Advanced),
+  // only meaningful while audio-only is chosen.
+  easyAudioFormat.hidden = !audioOnlySelected();
+  easyAudioFormat.querySelectorAll<HTMLButtonElement>('[data-audio-format]').forEach((btn) => {
+    const on = btn.dataset.audioFormat === selectedAudioFormat;
+    btn.classList.toggle('is-selected', on);
+    btn.setAttribute('aria-checked', String(on));
+    btn.disabled = isBusy;
+  });
+  audioFormatSegmented.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((btn) => {
+    const on = btn.dataset.value === selectedAudioFormat;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-checked', String(on));
+    btn.disabled = isBusy || !audioOnlySelected();
+  });
+  if (
+    audioOnlySelected() &&
+    selectedAudioFormat === 'mp3' &&
+    clips.length > 0 &&
+    queueHasAudio &&
+    !pureAudio &&
+    mp3DownmixesSurround(clips)
+  ) {
+    easyOutputNote.hidden = false;
+    easyOutputNote.textContent = 'Surround sound becomes stereo in MP3.';
+  }
 
   // Quality switch (Preview): only when the highest source is above
   // 1080-class. Audio-only keeps the space reserved (invisible, disabled)
@@ -3152,7 +3215,7 @@ function renderQueue(): void {
   } else if (audioOnlySelected()) {
     compatBanner.className = hasAnyAudio(clips) ? 'callout ok' : 'callout warn';
     compatBanner.innerHTML = hasAnyAudio(clips)
-      ? `${ICONS.check}<div class="callout-body"><strong>Audio only.</strong> Just the sound of the trimmed sequence, re-encoded to M4A (OGG where AAC encoding is unavailable), with per-clip gain and loudness settings applied.</div>`
+      ? `${ICONS.check}<div class="callout-body"><strong>Audio only.</strong> Just the sound of the trimmed sequence, re-encoded to ${selectedAudioFormat.toUpperCase()}${selectedAudioFormat === 'm4a' ? ' (OGG where AAC encoding is unavailable)' : ''}, with per-clip gain and loudness settings applied.</div>`
       : `${ICONS.warn}<div class="callout-body"><strong>These videos have no sound.</strong> Switch Output back to Video to export.</div>`;
   } else if (clips.length === 1) {
     compatBanner.className = 'callout ok';
@@ -3990,6 +4053,7 @@ function planOptions(cfg: AdvancedExportState = activeExportConfig()): PlanOptio
     inbandHeaders: cfg.inbandHeaders,
     container: cfg.container,
     audioOnly: cfg.audioOnly,
+    audioFormat: cfg.audioFormat,
     exactResolution: exact
       ? { ...exact, allClipsMatch: clipsMatchExactSize(clips, exact.width, exact.height) }
       : undefined,
@@ -4517,6 +4581,7 @@ function runMixInWorker(
       embedCaptions: cfg.embedCaptions,
       exactResolution: activeExactResolution(),
       audioOnly: cfg.audioOnly,
+      audioFormat: cfg.audioFormat,
       saveHandle,
       decoderAccel,
     };
@@ -4586,12 +4651,12 @@ mixBtn.addEventListener('click', async () => {
     return;
   }
 
-  // Audio-only: settle AAC (.m4a) vs Opus (.ogg) before naming/saving, so
-  // the save dialog offers the right file type for this browser.
+  // Audio-only: settle MP3 vs M4A/Opus before naming/saving, so the save
+  // dialog offers the right file type (and the MP3 encoder is loaded).
   let audioSpec: Awaited<ReturnType<typeof chooseAudioOnlySpec>> | null = null;
   if (cfg.audioOnly) {
     try {
-      audioSpec = await chooseAudioOnlySpec(jobClips);
+      audioSpec = await chooseAudioOnlySpec(jobClips, cfg.audioFormat ?? 'mp3');
     } catch (err) {
       progressBox.classList.add('active');
       jobStatusLabel.textContent = 'Cannot Export';
@@ -4655,7 +4720,7 @@ mixBtn.addEventListener('click', async () => {
         types: [
           audioSpec
             ? {
-                description: audioSpec.codec === 'opus' ? 'OGG Audio' : 'M4A Audio',
+                description: `${audioSpec.extension.toUpperCase()} Audio`,
                 accept: { [audioSpec.mimeType]: [`.${audioSpec.extension}`] },
               }
             : cfg.container === 'mkv'
@@ -4808,6 +4873,7 @@ mixBtn.addEventListener('click', async () => {
         embedCaptions: cfg.embedCaptions,
         exactResolution: activeExactResolution(),
         audioOnly: cfg.audioOnly,
+        audioFormat: cfg.audioFormat,
         writableStream,
         decoderAccel: exportDecoderAccel,
         signal: activeAbort.signal,
@@ -5005,6 +5071,7 @@ function buildSavedSession(): SavedSession | null {
     entries: clips.map(toSessionEntry),
     format: selectedEasyFormat,
     outputKind: selectedOutputKind,
+    audioFormat: selectedAudioFormat,
     easyQuality: selectedEasyQuality,
     easyScreen,
     focusedIndex: focusedIndex >= 0 ? focusedIndex : null,
@@ -5302,6 +5369,14 @@ async function resumeProject(): Promise<void> {
   }
   selectedEasyQuality = resolveEasyQualityChoice(session.easyQuality);
   qualityCapabilityNote = null;
+  if (session.audioFormat) {
+    selectedAudioFormat = session.audioFormat;
+    try {
+      localStorage.setItem(AUDIO_FORMAT_KEY, session.audioFormat);
+    } catch {
+      // choice just isn't remembered
+    }
+  }
   if (session.outputKind) {
     selectedOutputKind = session.outputKind;
     try {
@@ -5675,7 +5750,7 @@ async function runBatch(files: File[]): Promise<void> {
               clips: job.clips.length,
             },
             audioOnlySelected()
-              ? (await chooseAudioOnlySpec(job.clips)).extension
+              ? (await chooseAudioOnlySpec(job.clips, selectedAudioFormat)).extension
               : selectedContainer,
           ),
           taken,
@@ -5948,6 +6023,14 @@ easyOutputSwitch.addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-output-kind]');
   if (!btn || btn.disabled) return;
   setOutputKind(btn.dataset.outputKind as OutputKind);
+});
+setupSegmented<AudioFormat>(audioFormatSegmented, (val) => {
+  setAudioFormat(val);
+});
+easyAudioFormat.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-audio-format]');
+  if (!btn || btn.disabled) return;
+  setAudioFormat(btn.dataset.audioFormat as AudioFormat);
 });
 easyQuality.addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-easy-quality]');

@@ -194,6 +194,7 @@ describe('resume-or-new-project decision', () => {
         entries: [entry, { ...entry, name: 'b.mp4' }],
         format: 'portrait',
         outputKind: 'audio',
+        audioFormat: 'm4a',
         easyQuality: 'original',
         easyScreen: 'edit',
         focusedIndex: 1,
@@ -207,6 +208,7 @@ describe('resume-or-new-project decision', () => {
     expect(decision.session).toMatchObject({
       format: 'portrait',
       outputKind: 'audio',
+      audioFormat: 'm4a',
       easyQuality: 'original',
       easyScreen: 'edit',
       focusedIndex: 1,

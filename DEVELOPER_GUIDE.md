@@ -214,7 +214,7 @@ flowchart LR
 
 ## 7. SEO & AI Search (GEO)
 
-ClipJoin competes for simple user-intent searches ("merge videos online free", "join videos no watermark", "extract audio from video"), not technical terms. Winning competitor language is plain: free, no watermark, no sign-up, no upload, 3 steps, FAQ, Reels/Shorts/WhatsApp use cases. Keep all claims honest: audio output is **M4A (AAC) / OGG fallback, never MP3** (MP3 is input-only); ClipJoin trims for WhatsApp Status but does **not** auto-split; no transitions/text overlays; very large files are device/browser dependent.
+ClipJoin competes for simple user-intent searches ("merge videos online free", "join videos no watermark", "extract audio from video"), not technical terms. Winning competitor language is plain: free, no watermark, no sign-up, no upload, 3 steps, FAQ, Reels/Shorts/WhatsApp use cases. Keep all claims honest: audio output is **MP3 by default (192 kbps stereo, surround downmixed) or M4A (AAC, keeps surround; OGG fallback)**; ClipJoin trims for WhatsApp Status but does **not** auto-split; no transitions/text overlays; very large files are device/browser dependent.
 
 ### Keyword tiers
 

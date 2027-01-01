@@ -1,4 +1,5 @@
 import type {
+  AudioFormat,
   MixMode,
   OutputContainer,
   QualityPreset,
@@ -23,6 +24,13 @@ export function resolveOutputKind(stored: string | null | undefined): OutputKind
   return stored === 'audio' ? 'audio' : 'video';
 }
 
+export type { AudioFormat };
+
+/** Parse a persisted audio format, defaulting to MP3 (plays everywhere). */
+export function resolveAudioFormat(stored: string | null | undefined): AudioFormat {
+  return stored === 'm4a' ? 'm4a' : 'mp3';
+}
+
 /**
  * Smart format default: when the first video clip lands in a Video project
  * and the user hasn't picked a shape themselves, match the clip — Portrait
@@ -45,8 +53,10 @@ export interface AdvancedExportState {
   fadeSec: number;
   inbandHeaders: boolean;
   embedCaptions: boolean;
-  /** Export only the sound (.m4a/.ogg); shape/container/resolution don't apply. */
+  /** Export only the sound; shape/container/resolution don't apply. */
   audioOnly?: boolean;
+  /** Audio-only file format: MP3 (default) or M4A. */
+  audioFormat?: AudioFormat;
   /**
    * Easy mode only: guarantee the output is exactly the chosen format +
    * quality size (1080 tier by default; 1440/4K when the user picks
@@ -275,6 +285,7 @@ export function resolveExportConfig(
   easyFormat: EasyFormat = 'landscape',
   outputKind: OutputKind = 'video',
   easyQualityTier: EasyQualityTier = '1080',
+  audioFormat: AudioFormat = 'mp3',
 ): AdvancedExportState {
   if (uiMode === 'simple') {
     return {
@@ -289,7 +300,8 @@ export function resolveExportConfig(
       embedCaptions: true,
       forceExactResolution: true,
       audioOnly: outputKind === 'audio',
+      audioFormat,
     };
   }
-  return { ...adv, audioOnly: outputKind === 'audio' };
+  return { ...adv, audioOnly: outputKind === 'audio', audioFormat };
 }

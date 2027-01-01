@@ -36,6 +36,19 @@ export function resampleAudioSample(
       if (srcChannels === 1) {
         s0 = srcBuffer[idx0];
         s1 = srcBuffer[idx1];
+      } else if (targetChannels === 2 && srcChannels > 2) {
+        // Surround -> stereo downmix (5.1 layout FL FR C LFE SL SR): fold
+        // centre (dialogue!) and surrounds in instead of dropping them.
+        const at = (frame: number, ch: number) =>
+          ch < srcChannels ? srcBuffer[frame * srcChannels + ch] : 0;
+        const mix = (frame: number) => {
+          const c = 0.7071 * at(frame, 2);
+          return ch === 0
+            ? at(frame, 0) + c + 0.7071 * at(frame, 4)
+            : at(frame, 1) + c + 0.7071 * at(frame, 5);
+        };
+        s0 = mix(idx0) / 1.7071;
+        s1 = mix(idx1) / 1.7071;
       } else if (targetChannels === 1) {
         let sum0 = 0;
         let sum1 = 0;
